@@ -1,0 +1,24 @@
+{
+  "sources": [
+    {"publisher":"AWS Security", "prefix":"https://aws.amazon.com/blogs/security/"},
+    {"publisher":"AWS Security Bulletin", "prefix":"https://aws.amazon.com/security/security-bulletins/"},
+    {"publisher":"Microsoft Security", "prefix":"https://www.microsoft.com/en-us/security/blog/"},
+    {"publisher":"MSRC", "prefix":"https://msrc.microsoft.com/blog/"},
+    {"publisher":"MSRC", "prefix":"https://www.microsoft.com/en-us/msrc/blog/"},
+    {"publisher":"Unit 42", "prefix":"https://unit42.paloaltonetworks.com/"},
+    {"publisher":"Palo Alto Networks", "prefix":"https://security.paloaltonetworks.com/"},
+    {"publisher":"Google Threat Intelligence", "prefix":"https://cloud.google.com/blog/topics/threat-intelligence/"},
+    {"publisher":"Google Security", "prefix":"https://security.googleblog.com/"},
+    {"publisher":"Mandiant", "prefix":"https://www.mandiant.com/resources/blog/"},
+    {"publisher":"Qualys", "prefix":"https://blog.qualys.com/vulnerabilities-threat-research/"},
+    {"publisher":"VMware Threat Analysis Unit", "prefix":"https://blogs.vmware.com/security/"},
+    {"publisher":"Cisco Talos", "prefix":"https://blog.talosintelligence.com/"},
+    {"publisher":"Rapid7", "prefix":"https://www.rapid7.com/blog/"},
+    {"publisher":"watchTowr", "prefix":"https://labs.watchtowr.com/"},
+    {"publisher":"Huntress", "prefix":"https://www.huntress.com/blog/"},
+    {"publisher":"Wiz Research", "prefix":"https://www.wiz.io/blog/"},
+    {"publisher":"SentinelLabs", "prefix":"https://www.sentinelone.com/labs/"},
+    {"publisher":"Check Point Research", "prefix":"https://research.checkpoint.com/"},
+    {"publisher":"CISA", "prefix":"https://www.cisa.gov/news-events/cybersecurity-advisories/"}
+  ]
+}

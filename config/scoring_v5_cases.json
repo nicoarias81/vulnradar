@@ -1,0 +1,51 @@
+{
+  "source": "https://raw.githubusercontent.com/cisagov/kev-data/main/known_exploited_vulnerabilities.json",
+  "retrieved_at": "2026-11-02T09:56:52.234678+00:00",
+  "sha256": "3aa9cf3c01f116362a29d111702979175453c425e3733bde80fc4f6f8e2294e5",
+  "catalog_version": "2026.10.30",
+  "scope": "Positive catalog facts only. Admission dates are not attack dates; ransomware does not add Reality points. No assertions about global absence of attacks.",
+  "cases": [
+    {
+      "cveID": "CVE-2024-4577",
+      "vendorProject": "PHP Group",
+      "product": "PHP",
+      "dateAdded": "2024-06-12",
+      "knownRansomwareCampaignUse": "Known"
+    },
+    {
+      "cveID": "CVE-2023-34362",
+      "vendorProject": "Progress",
+      "product": "MOVEit Transfer",
+      "dateAdded": "2023-06-02",
+      "knownRansomwareCampaignUse": "Known"
+    },
+    {
+      "cveID": "CVE-2022-26134",
+      "vendorProject": "Atlassian",
+      "product": "Confluence Server/Data Center",
+      "dateAdded": "2022-06-02",
+      "knownRansomwareCampaignUse": "Known"
+    },
+    {
+      "cveID": "CVE-2014-0160",
+      "vendorProject": "OpenSSL",
+      "product": "OpenSSL",
+      "dateAdded": "2022-05-04",
+      "knownRansomwareCampaignUse": "Unknown"
+    },
+    {
+      "cveID": "CVE-2021-44228",
+      "vendorProject": "Apache",
+      "product": "Log4j2",
+      "dateAdded": "2021-12-10",
+      "knownRansomwareCampaignUse": "Known"
+    },
+    {
+      "cveID": "CVE-2021-26855",
+      "vendorProject": "Microsoft",
+      "product": "Exchange Server",
+      "dateAdded": "2021-11-03",
+      "knownRansomwareCampaignUse": "Known"
+    }
+  ]
+}

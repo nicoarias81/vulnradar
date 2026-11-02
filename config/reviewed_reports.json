@@ -1,0 +1,158 @@
+{
+  "version": 1,
+  "scope": "Reviewed primary-source assertions; finite coverage, no numeric CVE overrides or inferred absence of attacks.",
+  "reports": [
+    {
+      "id": "unit42-php2shell-oct29",
+      "publisher": "Palo Alto Networks Unit 42",
+      "url": "https://unit42.paloaltonetworks.com/cve-2026-109618-cve-2026-109619/",
+      "published_on": "2026-10-29",
+      "assertion_anchor": "the PHP2Shell vulnerabilities are being actively exploited against PAN-OS management interfaces",
+      "facts": [
+        {
+          "cves": [
+            "CVE-2026-109618",
+            "CVE-2026-109619"
+          ],
+          "kind": "campaign",
+          "summary": "Vendor verified attacker tooling and results in the reported PAN-OS campaign.",
+          "scope": "Internet-exposed PAN-OS management interfaces; this is not a measurement of exploitation across all PHP deployments.",
+          "independence_key": "php2shell-pan-os-artifacts",
+          "activity_date": "2026-10-29",
+          "activity_date_basis": "The dated 29 October update explicitly attests ongoing exploitation as of that update; not the first attack date.",
+          "independence_review": "Unit 42 verifies the same campaign artifacts reported by Dream; shared origin, not an extra independent incident."
+        }
+      ],
+      "approved": true,
+      "reviewed_on": "2026-11-02",
+      "captured_at": "2026-11-02T10:41:20.762142+00:00",
+      "source_sha256": "b7eea0515e5d0dc6e970c0106f11304f87e6a0cdc94ae0255db9ca3bae2ef14d"
+    },
+    {
+      "id": "dream-php2shell-pan-os",
+      "publisher": "Dream Research",
+      "url": "https://dreamgroup.com/blog/chained-php2shell-exploit-roots-25-servers",
+      "published_on": "2026-10-26",
+      "assertion_anchor": "The affected devices run specific versions of Palo Alto Networks PAN-OS.",
+      "facts": [
+        {
+          "cves": [
+            "CVE-2026-109618",
+            "CVE-2026-109619"
+          ],
+          "kind": "campaign",
+          "summary": "Researchers recovered artifacts of a campaign against PAN-OS firewalls.",
+          "scope": "The report describes 25 servers in its investigated campaign; not a global victim count or all PHP installations.",
+          "independence_key": "php2shell-pan-os-artifacts",
+          "activity_date": null,
+          "activity_date_basis": null,
+          "independence_review": "Same artifacts subsequently checked by Unit 42; the two reports share one origin."
+        }
+      ],
+      "approved": true,
+      "reviewed_on": "2026-11-02",
+      "captured_at": "2026-11-02T10:41:20.813847+00:00",
+      "source_sha256": "9b38c84fb4c34a5e950a765601374f2897706e90e639ae1a4ca6b282654b2be7"
+    },
+    {
+      "id": "aws-linux-tcp-rce-2026-160",
+      "publisher": "AWS Security Bulletin",
+      "url": "https://aws.amazon.com/security/security-bulletins/2026-160-aws/",
+      "published_on": "2026-10-31",
+      "assertion_anchor": "Researchers have demonstrated unauthenticated remote code execution against hosts with a Multipath TCP (MPTCP) listener.",
+      "facts": [
+        {
+          "cves": [
+            "CVE-2026-98432"
+          ],
+          "kind": "exploit-verified",
+          "summary": "AWS reports a successful researcher demonstration of remote code execution.",
+          "scope": "Demonstration requires an MPTCP listener and stated kernel conditions. This is technical verification, not an attack report; VulnRadar did not reproduce the exploit.",
+          "independence_key": null,
+          "activity_date": null,
+          "activity_date_basis": null,
+          "independence_review": null
+        }
+      ],
+      "approved": true,
+      "reviewed_on": "2026-11-02",
+      "captured_at": "2026-11-02T10:41:20.831847+00:00",
+      "source_sha256": "47f80c35e3cd3880bebccc0bcbab910736505acf86c26be4c743572c3a4bc2d1"
+    },
+    {
+      "id": "microsoft-log4shell-telemetry",
+      "publisher": "Microsoft Threat Intelligence",
+      "url": "https://www.microsoft.com/en-us/security/blog/2021/12/11/guidance-for-preventing-detecting-and-hunting-for-cve-2021-44228-log4j-2-exploitation/",
+      "published_on": "2021-12-11",
+      "assertion_anchor": "We observed exploitation leading to a malicious Java class file",
+      "facts": [
+        {
+          "cves": [
+            "CVE-2021-44228"
+          ],
+          "kind": "campaign",
+          "summary": "Microsoft Defender observed Log4Shell exploitation followed by Khonsari ransomware execution.",
+          "scope": "Historical Microsoft telemetry, including compromised Minecraft clients; not evidence of a current campaign.",
+          "independence_key": "microsoft-defender-telemetry",
+          "activity_date": null,
+          "activity_date_basis": null,
+          "independence_review": "Microsoft describes its own Defender observations; independently collected from VMware NSX telemetry."
+        }
+      ],
+      "approved": true,
+      "reviewed_on": "2026-11-02",
+      "captured_at": "2026-11-02T10:41:22.678491+00:00",
+      "source_sha256": "2abd14d1fcc69d7549b8cdbc2ec162dcdb3b35837d1212429e6df48a392a1fac"
+    },
+    {
+      "id": "vmware-log4shell-telemetry",
+      "publisher": "VMware Threat Analysis Unit",
+      "url": "https://blogs.vmware.com/security/2021/12/log-in-the-shell-an-analysis-of-log4shell-exploitation.html",
+      "published_on": "2021-12-14",
+      "assertion_anchor": "The threats deployed during post-exploitation include cryptominers and bots",
+      "facts": [
+        {
+          "cves": [
+            "CVE-2021-44228"
+          ],
+          "kind": "exploited",
+          "summary": "VMware documents its own NSX detection telemetry and post-exploitation payloads.",
+          "scope": "Historical NSX network telemetry distinguishes scanning from exploitation attempts; it does not quantify global compromises.",
+          "independence_key": "vmware-nsx-telemetry",
+          "activity_date": null,
+          "activity_date_basis": null,
+          "independence_review": "Original NSX NDR measurements, separate from Microsoft Defender collection."
+        }
+      ],
+      "approved": true,
+      "reviewed_on": "2026-11-02",
+      "captured_at": "2026-11-02T10:41:21.197846+00:00",
+      "source_sha256": "a07d9f6834ca26b4261842d4c1751bffbe427016afd607d7317161c2effc26f3"
+    },
+    {
+      "id": "mandiant-moveit-fin11",
+      "publisher": "Mandiant",
+      "url": "https://cloud.google.com/blog/topics/threat-intelligence/zero-day-moveit-data-theft",
+      "published_on": "2023-06-02",
+      "assertion_anchor": "the earliest evidence of exploitation occurred on May 27, 2023",
+      "facts": [
+        {
+          "cves": [
+            "CVE-2023-34362"
+          ],
+          "kind": "campaign",
+          "summary": "Mandiant incident response documented exploitation, web shells and data theft in the MOVEit campaign.",
+          "scope": "Direct incident-response engagements in a historical campaign; no claim about current activity or global victim totals.",
+          "independence_key": "mandiant-moveit-ir",
+          "activity_date": "2023-05-27",
+          "activity_date_basis": "The report explicitly identifies 27 May 2023 as its earliest observed exploitation date.",
+          "independence_review": "Original Mandiant incident-response investigations; the KEV catalog is not counted as independent telemetry."
+        }
+      ],
+      "approved": true,
+      "reviewed_on": "2026-11-02",
+      "captured_at": "2026-11-02T10:41:20.969560+00:00",
+      "source_sha256": "01a9bf45cb5845e15d9f8a6356f8c5dfa573abf9ebc710b9c34efc8fc87ca1c1"
+    }
+  ]
+}

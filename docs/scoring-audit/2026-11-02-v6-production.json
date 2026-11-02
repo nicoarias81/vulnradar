@@ -1,0 +1,262 @@
+{
+  "algorithm_version": "v6-threat-priority",
+  "versions": [
+    {
+      "algorithm_version": "v6-threat-priority",
+      "n": 399044
+    }
+  ],
+  "confirmed_distribution": [
+    {
+      "reality": 7.0,
+      "n": 1
+    },
+    {
+      "reality": 7.1,
+      "n": 5
+    },
+    {
+      "reality": 7.2,
+      "n": 1
+    },
+    {
+      "reality": 7.3,
+      "n": 2
+    },
+    {
+      "reality": 7.4,
+      "n": 6
+    },
+    {
+      "reality": 7.5,
+      "n": 6
+    },
+    {
+      "reality": 7.6,
+      "n": 3
+    },
+    {
+      "reality": 7.7,
+      "n": 11
+    },
+    {
+      "reality": 7.8,
+      "n": 32
+    },
+    {
+      "reality": 7.9,
+      "n": 40
+    },
+    {
+      "reality": 8.0,
+      "n": 51
+    },
+    {
+      "reality": 8.1,
+      "n": 76
+    },
+    {
+      "reality": 8.2,
+      "n": 217
+    },
+    {
+      "reality": 8.3,
+      "n": 162
+    },
+    {
+      "reality": 8.4,
+      "n": 171
+    },
+    {
+      "reality": 8.5,
+      "n": 191
+    },
+    {
+      "reality": 8.6,
+      "n": 193
+    },
+    {
+      "reality": 8.7,
+      "n": 137
+    },
+    {
+      "reality": 8.8,
+      "n": 124
+    },
+    {
+      "reality": 8.9,
+      "n": 154
+    },
+    {
+      "reality": 9.0,
+      "n": 222
+    },
+    {
+      "reality": 9.4,
+      "n": 2
+    },
+    {
+      "reality": 9.9,
+      "n": 2
+    }
+  ],
+  "backfill": {
+    "extractor_version": "primary-assertions-v1",
+    "windows": [
+      {
+        "id": 2,
+        "kind": "history",
+        "from_date": "2026-10-04",
+        "until_date": "2026-11-03",
+        "state": "running",
+        "cves": 16496,
+        "processed": 15,
+        "needs_review": 1260,
+        "pending": 15221
+      },
+      {
+        "id": 1,
+        "kind": "live",
+        "from_date": "2026-11-03",
+        "until_date": "2026-11-03",
+        "state": "running",
+        "cves": 0,
+        "processed": 0,
+        "needs_review": 0,
+        "pending": 0
+      }
+    ],
+    "evidence": {
+      "accepted": 1,
+      "candidates": 75,
+      "cves": 28
+    },
+    "anchor_until_exclusive": "2026-11-03",
+    "next_history_until_exclusive": "2026-11-03",
+    "oldest_publication_date": "1999-09-29",
+    "scope": "Known primary references and sampled HN discovery; processing is not evidence of absence of attacks."
+  },
+  "source_hashes": {
+    "core/scoring.py": "47844618edbd16302ba244c0c88f0c6a6c59acd57f8fe14541d292bc02e4f27b",
+    "core/normalizer.py": "767bbd3f5957c957531742f039e098ef230ffc07735a4ae9ef480b5de871acb7",
+    "agents/scoring_agent.py": "b662a9cfbb6d5029f8c6dde108d4583f2ba7b6477625a3756e293939c3a3e773",
+    "dashboard/screens.py": "c84a3063c623fd42149bdf2adbd46beb110d99fa61c8c7a2930f743d0408c6ae",
+    "dashboard/markup.py": "92cfd7a1407ad7498457371c2d90ef445173e3dd93522bad7f88647a6e9d97df"
+  },
+  "reported_case": {
+    "reality": 8.8,
+    "snapshot": {
+      "signals": {
+        "cvss": 9.2,
+        "cvss_available": true,
+        "in_kev": true,
+        "epss": 0.82641,
+        "public_poc": false,
+        "missing_fields": [],
+        "wild_confirmation": true,
+        "ransomware_use": false,
+        "media_score": 10.0,
+        "poc_score": 10.0,
+        "exploit_ease": 4.0,
+        "tone_score": 5.0,
+        "branding": true,
+        "corroborated_exploit": false,
+        "independent_confirmations": 0,
+        "recent_exploitation": false,
+        "documented_campaign": false,
+        "latest_activity_date": null,
+        "evidence_fingerprint": "6dfd1b5276ff4688dffc25b92f6f991a"
+      },
+      "assessment": {
+        "state": "confirmed-exploitation",
+        "reality": 7,
+        "components": [
+          {
+            "label": "Trusted exploitation confirmation",
+            "points": 7
+          }
+        ],
+        "priority_band": 1,
+        "priority_reason": "Recorded exploitation; current activity not established",
+        "scale": "Not quantified",
+        "rubric": "v5-evidence-support"
+      },
+      "priority": {
+        "policy": "v6-threat-priority",
+        "reality": 8.8,
+        "upper_bound": 8.8,
+        "available": true,
+        "numeric_coverage": 1.0,
+        "components": [
+          {
+            "key": "observed",
+            "label": "Recorded exploitation baseline",
+            "points": 7.0
+          },
+          {
+            "key": "cvss",
+            "label": "Technical severity: CVSS 9.2",
+            "points": 1.38
+          },
+          {
+            "key": "epss",
+            "label": "Fresh EPSS: 82.64%",
+            "points": 0.413205
+          }
+        ],
+        "missing": [],
+        "reason": "Recorded exploitation; CVSS 9.2; EPSS 82.6%",
+        "note": "General review priority, not probability, victim count or asset-specific risk. A range covers missing CVSS/EPSS inputs within the current evidence state."
+      },
+      "reviewed_reports": [],
+      "epss_date": "2026-11-02T12:00:30Z",
+      "epss_model": "v2026.06.15",
+      "cvss_source": null,
+      "tone_method": null,
+      "tone_model": null
+    }
+  },
+  "public_checks": [
+    {
+      "cve": "CVE-2026-111497",
+      "http": 200,
+      "rendered_priority": "8.8<small>/10</small>",
+      "confidence_separate": true,
+      "pending": false
+    },
+    {
+      "cve": "CVE-2026-109618",
+      "http": 200,
+      "rendered_priority": "9.9<small>/10</small>",
+      "confidence_separate": true,
+      "pending": false
+    },
+    {
+      "cve": "CVE-2026-98432",
+      "http": 200,
+      "rendered_priority": "4.3<small>/10</small>",
+      "confidence_separate": true,
+      "pending": false
+    },
+    {
+      "cve": "CVE-2021-44228",
+      "http": 200,
+      "rendered_priority": "9.4<small>/10</small>",
+      "confidence_separate": true,
+      "pending": false
+    },
+    {
+      "cve": "CVE-2023-34362",
+      "http": 200,
+      "rendered_priority": "9.4<small>/10</small>",
+      "confidence_separate": true,
+      "pending": false
+    }
+  ],
+  "runtime_image": "sha256:72eaae7f033f5eeaa82311f781ebecfa3d9a697a2041d012cb09a4822efea1ef",
+  "all_three_services_same_image": true,
+  "tests_passed": 352,
+  "active_slot": "a",
+  "backup": "/opt/vulnradar/data/backups/pre-v6-20261102.sql.gz",
+  "backup_bytes": 331629096
+}

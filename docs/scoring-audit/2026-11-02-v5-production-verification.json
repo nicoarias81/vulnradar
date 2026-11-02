@@ -1,0 +1,47 @@
+{
+  "version": "v5-evidence-support",
+  "versions": [
+    {
+      "algorithm_version": "v5-evidence-support",
+      "n": 399015
+    }
+  ],
+  "false_observed_categories": 0,
+  "samples": [
+    {
+      "cve_id": "CVE-2021-44228",
+      "reality": 7.0,
+      "category": "Sleeper",
+      "exploitation_state": "confirmed-exploitation"
+    },
+    {
+      "cve_id": "CVE-2022-42889",
+      "reality": 2.0,
+      "category": "Watch",
+      "exploitation_state": "public-poc"
+    }
+  ],
+  "source_hashes": {
+    "core/scoring.py": "fb4530fe06f5f4a36078d8a97532f19503c214a2eb431a7b4bcffe163a5c3eac",
+    "core/evidence.py": "14100b1c83d4ef778e42bf6daebcb95fe683797f073c0e0edad57f8ff60b4c22",
+    "core/normalizer.py": "85cdb5db98299739c41c4d6118a4987b640672a6cc657bf450dbf3d2661a9204",
+    "agents/scoring_agent.py": "b6a081a7701b6dac4f42824b6d1b7222d5638bba3743eccc6a80266f7f7682b7",
+    "dashboard/data.py": "0fab42636f718bc7e18ab2298f226f1674acc031de7e89d0c3525b142b000211",
+    "dashboard/screens.py": "0f8d1910cc25cd928793583c5e0a9eb60c0a0414e9f17edc9bd9c12ef4dabc73",
+    "dashboard/markup.py": "d7afe80d0cfbaf9e011127fcbe07c9d12ede39a5bd9d8933a7a69c66e6dd7dfd",
+    "schema.sql": "d649e64c1d29ce84315848a5acf9245b6a1f5742b414ae54ca4d492abdb48ead"
+  },
+  "tests_passed": 286,
+  "lab_recalculated": 398734,
+  "production_recalculated": 399015,
+  "production_unchanged_recalculated": 0,
+  "public_health_http": 200,
+  "public_home_http": 200,
+  "public_detail_http": 200,
+  "active_slot": "b",
+  "server": "personal1",
+  "database_backup": "/opt/vulnradar/data/backups/pre-v5-20261102.sql.gz",
+  "database_backup_bytes": 278458663,
+  "source_backup": "/opt/vulnradar/data/backups/pre-v5-code-20261102.tar",
+  "rollback_image": "vulnradar:pre-v5-20261102"
+}

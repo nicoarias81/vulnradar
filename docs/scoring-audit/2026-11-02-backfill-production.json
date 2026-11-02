@@ -1,0 +1,50 @@
+{
+  "scope": "Known primary references and sampled discovery. Not proof of absence or statistical extraction accuracy.",
+  "full_suite_tests_passed": 334,
+  "focused_tests_passed": 50,
+  "distinct_tests_passed": 335,
+  "active_slot": "b",
+  "runtime_image": "sha256:755246f5a0a1b5958cea2738035217da878a0bc52e3fc6f6dd6b2bd3df939ebf",
+  "all_three_services_same_image": true,
+  "public_home_http": 200,
+  "public_progress": "Global evidence backfill 2026-10-04\u20132026-11-02: 269/16,433 CVEs processed; 266 need review.",
+  "status": {
+    "extractor_version": "primary-assertions-v1",
+    "windows": [
+      {
+        "id": 2,
+        "kind": "history",
+        "from_date": "2026-10-04",
+        "until_date": "2026-11-03",
+        "state": "running",
+        "cves": 16433,
+        "processed": 3,
+        "needs_review": 266,
+        "pending": 16164
+      },
+      {
+        "id": 1,
+        "kind": "live",
+        "from_date": "2026-11-03",
+        "until_date": "2026-11-03",
+        "state": "running",
+        "cves": 0,
+        "processed": 0,
+        "needs_review": 0,
+        "pending": 0
+      }
+    ],
+    "evidence": {
+      "accepted": 1,
+      "candidates": 61,
+      "cves": 15
+    },
+    "anchor_until_exclusive": "2026-11-03",
+    "next_history_until_exclusive": "2026-11-03",
+    "oldest_publication_date": "1999-09-29",
+    "scope": "Known primary references and sampled HN discovery; processing is not evidence of absence of attacks."
+  },
+  "backup": "/opt/vulnradar/data/backups/pre-backfill-20261102.sql.gz",
+  "backup_bytes": 318384045,
+  "rollback_image": "vulnradar:pre-backfill-20261102"
+}
