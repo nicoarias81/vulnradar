@@ -1,0 +1,58 @@
+{
+  "captured_at": "2026-11-02T10:49:06.440413+00:00",
+  "version": "v5.1-reviewed-sources",
+  "coverage": {
+    "observations": 8,
+    "reports": 6,
+    "cves": 5,
+    "dated_attacks": 3,
+    "reviewed_origins": 7,
+    "campaigns": 6,
+    "technical_verifications": 1
+  },
+  "sample_scores": [
+    {
+      "cve_id": "CVE-2021-44228",
+      "reality": 9.0,
+      "category": "Sleeper",
+      "exploitation_state": "documented-campaign",
+      "algorithm_version": "v5.1-reviewed-sources"
+    },
+    {
+      "cve_id": "CVE-2023-34362",
+      "reality": 8.0,
+      "category": "Sleeper",
+      "exploitation_state": "documented-campaign",
+      "algorithm_version": "v5.1-reviewed-sources"
+    },
+    {
+      "cve_id": "CVE-2026-109618",
+      "reality": 9.0,
+      "category": "Earned the hype",
+      "exploitation_state": "documented-campaign",
+      "algorithm_version": "v5.1-reviewed-sources"
+    },
+    {
+      "cve_id": "CVE-2026-109619",
+      "reality": 9.0,
+      "category": "Earned the hype",
+      "exploitation_state": "documented-campaign",
+      "algorithm_version": "v5.1-reviewed-sources"
+    },
+    {
+      "cve_id": "CVE-2026-98432",
+      "reality": 4.0,
+      "category": "Watch",
+      "exploitation_state": "corroborated-exploit",
+      "algorithm_version": "v5.1-reviewed-sources"
+    }
+  ],
+  "versions": [
+    {
+      "algorithm_version": "v5.1-reviewed-sources",
+      "n": 398734
+    }
+  ],
+  "failures": [],
+  "scope": "Finite reviewed-source coverage; remaining cases can legitimately tie. Not predictive calibration."
+}

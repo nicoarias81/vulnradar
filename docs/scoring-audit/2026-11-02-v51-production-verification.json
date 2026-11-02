@@ -1,0 +1,101 @@
+{
+  "captured_at": "2026-11-02T10:59:54.797155+00:00",
+  "version": "v5.1-reviewed-sources",
+  "coverage": {
+    "observations": 8,
+    "reports": 6,
+    "cves": 5,
+    "dated_attacks": 3,
+    "reviewed_origins": 7,
+    "campaigns": 6,
+    "technical_verifications": 1
+  },
+  "sample_scores": [
+    {
+      "cve_id": "CVE-2021-44228",
+      "reality": 9.0,
+      "category": "Sleeper",
+      "exploitation_state": "documented-campaign",
+      "algorithm_version": "v5.1-reviewed-sources"
+    },
+    {
+      "cve_id": "CVE-2023-34362",
+      "reality": 8.0,
+      "category": "Sleeper",
+      "exploitation_state": "documented-campaign",
+      "algorithm_version": "v5.1-reviewed-sources"
+    },
+    {
+      "cve_id": "CVE-2026-109618",
+      "reality": 9.0,
+      "category": "Earned the hype",
+      "exploitation_state": "documented-campaign",
+      "algorithm_version": "v5.1-reviewed-sources"
+    },
+    {
+      "cve_id": "CVE-2026-109619",
+      "reality": 9.0,
+      "category": "Earned the hype",
+      "exploitation_state": "documented-campaign",
+      "algorithm_version": "v5.1-reviewed-sources"
+    },
+    {
+      "cve_id": "CVE-2026-98432",
+      "reality": 4.0,
+      "category": "Watch",
+      "exploitation_state": "corroborated-exploit",
+      "algorithm_version": "v5.1-reviewed-sources"
+    }
+  ],
+  "versions": [
+    {
+      "algorithm_version": "v5.1-reviewed-sources",
+      "n": 399028
+    }
+  ],
+  "failures": [],
+  "scope": "Finite reviewed-source coverage; remaining cases can legitimately tie. Not predictive calibration.",
+  "public_cases": [
+    {
+      "cve": "CVE-2026-109618",
+      "http": 200,
+      "reality": 9,
+      "primary_reports_visible": true
+    },
+    {
+      "cve": "CVE-2026-98432",
+      "http": 200,
+      "reality": 4,
+      "primary_reports_visible": true
+    },
+    {
+      "cve": "CVE-2021-44228",
+      "http": 200,
+      "reality": 9,
+      "primary_reports_visible": true
+    },
+    {
+      "cve": "CVE-2023-34362",
+      "http": 200,
+      "reality": 8,
+      "primary_reports_visible": true
+    }
+  ],
+  "public_home_verified": true,
+  "tests_passed": 298,
+  "backup": "/opt/vulnradar/data/backups/pre-v51-20261102.sql.gz",
+  "backup_bytes": 305555637,
+  "verified_source_snapshots": 6,
+  "source_hashes": {
+    "core/evidence.py": "840d9208f3f575ab86e235e9aa7c3e9dbe4ce2ccb1175d5788342abaa70db01d",
+    "agents/scoring_agent.py": "9bfeb2641e82035029cc15a45980c61effd54cfa9dfdd336b5e1efc733d61ca6",
+    "agents/reviewed_reports.py": "8487fd6b45f7f5c83dedec255af3efd117bbc3f85ae3d647af679c8397cab701",
+    "config/reviewed_reports.json": "52bebff5f6d3e285e79aad8abeb5df39a4552db91bfaf1cc9e3054a9803d3fb5",
+    "dashboard/screens.py": "379c143de2af2d6b75889e3b03b22e854d09a60763cd9ac76777a8eca41aad78",
+    "dashboard/assessment.py": "91fbe20c270e532baed022f1828df72d4c410503e1dd8f2fa1939a819d45664c",
+    "scripts/run_worker.py": "9dc0993ac8be4237e132cab28907285d3df770b1c97efd318798a243db5862ee"
+  },
+  "active_slot": "a",
+  "runtime_image": "sha256:ec146876fbbd2bca346c8514aa4d115d92743df5d2e92612107c0ca652af63ed",
+  "dashboard_worker_image_equal": true
+}

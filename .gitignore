@@ -1,0 +1,52 @@
+# Datos locales y mirror CVE
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Entorno
+.env
+deploy/.env.prod
+deploy/.env.prod.bak-*
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+.pytest_tmp/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Watchdog de subagentes (timestamps / strikes)
+.grok/watchdog-state.json
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# artefactos del backfill local (listas de pendientes, NDJSON de menciones)
+.cache/
+.ab-active
+# Estado del slot activo del proxy (lo escribe scripts/ab.sh en el server).
+# Si lo versionamos, cada deploy lo pisa y el bind mount del proxy queda
+# apuntando al inodo viejo.
+deploy/upstream.caddy
+.pytest_tmp_*/
+tmp/
+output/

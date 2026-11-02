@@ -1,0 +1,10 @@
+{
+  "schema": "public",
+  "algorithm_version": "v6-threat-priority",
+  "staged": 398734,
+  "unsupported_existing_scores": 0,
+  "invalid": 0,
+  "prepare_seconds": 148.02,
+  "publish_seconds": 85.77,
+  "published": true
+}

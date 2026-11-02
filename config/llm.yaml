@@ -1,0 +1,6 @@
+# Cliente LLM. Las env LLM_PROVIDER y LLM_MODEL pisan estos valores.
+# litellm → proxy local OpenAI-compatible (http://127.0.0.1:4000/v1)
+# x / xai / grok → api.x.ai (Responses API)
+provider: litellm
+model: qwen3.8-flash
+timeout_seconds: 60

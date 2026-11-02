@@ -1,0 +1,884 @@
+{
+  "captured_at": "2026-11-02T14:31:13.152261+00:00",
+  "baseline": "v5.1 evidence support (different metric definition)",
+  "proposed": "v6-threat-priority",
+  "scope": "Read-only policy/volume comparison; not predictive validation or a ground-truth attack dataset.",
+  "rows": 398734,
+  "changed": 292430,
+  "baseline_categories": {
+    "Quiet": 371609,
+    "Watch": 25339,
+    "Sleeper": 1763,
+    "Unknown": 21,
+    "Earned the hype": 2
+  },
+  "proposed_categories": {
+    "Quiet": 371609,
+    "Watch": 25339,
+    "Sleeper": 1763,
+    "Unknown": 21,
+    "Earned the hype": 2
+  },
+  "transitions": {
+    "Quiet -> Quiet": 371609,
+    "Watch -> Watch": 25339,
+    "Sleeper -> Sleeper": 1763,
+    "Unknown -> Unknown": 21,
+    "Earned the hype -> Earned the hype": 2
+  },
+  "baseline_reality": {
+    "0": 372483,
+    "2": 24485,
+    "7": 1761,
+    "9": 3,
+    "8": 1,
+    "4": 1
+  },
+  "proposed_reality": {
+    "0.1": 32476,
+    "1.1": 1631,
+    "1.0": 1474,
+    "0.9": 1481,
+    "4.1": 152,
+    "0.2": 4826,
+    "2.0": 2862,
+    "2.9": 7863,
+    "3.0": 4493,
+    "0.4": 8291,
+    "1.3": 2184,
+    "2.8": 7048,
+    "0.0": 106117,
+    "0.7": 2197,
+    "2.7": 19192,
+    "3.4": 7477,
+    "0.5": 9254,
+    "1.9": 25939,
+    "0.6": 3670,
+    "4.5": 94,
+    "1.7": 5587,
+    "2.6": 20969,
+    "2.2": 12524,
+    "1.2": 4758,
+    "0.8": 2142,
+    "2.3": 18595,
+    "1.4": 1804,
+    "1.6": 2247,
+    "0.3": 1817,
+    "1.8": 3293,
+    "1.5": 13378,
+    "2.5": 12645,
+    "2.1": 10110,
+    "2.4": 5175,
+    "3.5": 7544,
+    "3.1": 15645,
+    "8.2": 216,
+    "4.9": 56,
+    "3.3": 2886,
+    "7.9": 37,
+    "4.2": 110,
+    "8.8": 123,
+    "8.4": 169,
+    "8.6": 191,
+    "5.1": 68,
+    "3.9": 215,
+    "3.6": 738,
+    "3.2": 4470,
+    "8.5": 186,
+    "9.0": 221,
+    "5.6": 25,
+    "4.6": 83,
+    "8.7": 136,
+    "5.3": 58,
+    "4.7": 77,
+    "3.8": 221,
+    "4.0": 157,
+    "4.4": 121,
+    "8.3": 161,
+    "6.0": 8,
+    "8.1": 73,
+    "8.9": 152,
+    "3.7": 272,
+    "5.0": 55,
+    "7.7": 11,
+    "4.8": 79,
+    "4.3": 110,
+    "8.0": 47,
+    "5.7": 19,
+    "7.8": 30,
+    "5.9": 20,
+    "5.5": 33,
+    "6.4": 1,
+    "6.2": 8,
+    "5.2": 49,
+    "5.4": 46,
+    "6.1": 6,
+    "7.6": 3,
+    "6.3": 5,
+    "7.5": 3,
+    "5.8": 19,
+    "9.4": 2,
+    "7.3": 1,
+    "9.9": 2,
+    "7.4": 1
+  },
+  "evidence_states": {
+    "unknown": 372483,
+    "public-poc": 24485,
+    "confirmed-exploitation": 1761,
+    "documented-campaign": 4,
+    "corroborated-exploit": 1
+  },
+  "poc_only_false_confirmed_categories_removed": 0,
+  "confirmed_priority_distribution": {
+    "8.2": 216,
+    "7.9": 37,
+    "8.8": 123,
+    "8.4": 169,
+    "8.6": 191,
+    "8.5": 186,
+    "9.0": 221,
+    "8.7": 136,
+    "8.3": 161,
+    "8.1": 73,
+    "8.9": 152,
+    "7.7": 11,
+    "8.0": 47,
+    "7.8": 30,
+    "7.6": 3,
+    "7.5": 3,
+    "9.4": 2,
+    "7.3": 1,
+    "9.9": 2,
+    "7.4": 1
+  },
+  "rows_with_missing_numeric_inputs": 173765,
+  "safety_violations": 0,
+  "reference_samples": [
+    {
+      "cve_id": "CVE-2014-0160",
+      "baseline": {
+        "hype": 0.0,
+        "reality": 7,
+        "category": "Sleeper"
+      },
+      "proposed": {
+        "hype": 0.0,
+        "reality": 8.6,
+        "category": "Sleeper"
+      },
+      "assessment": {
+        "state": "confirmed-exploitation",
+        "reality": 7,
+        "components": [
+          {
+            "label": "Trusted exploitation confirmation",
+            "points": 7
+          }
+        ],
+        "priority_band": 1,
+        "priority_reason": "Recorded exploitation; current activity not established",
+        "scale": "Not quantified",
+        "rubric": "v5-evidence-support"
+      },
+      "priority": {
+        "policy": "v6-threat-priority",
+        "reality": 8.6,
+        "upper_bound": 8.6,
+        "available": true,
+        "numeric_coverage": 1.0,
+        "components": [
+          {
+            "key": "observed",
+            "label": "Recorded exploitation baseline",
+            "points": 7.0
+          },
+          {
+            "key": "cvss",
+            "label": "Technical severity: CVSS 7.5",
+            "points": 1.125
+          },
+          {
+            "key": "epss",
+            "label": "Fresh EPSS: 100.00%",
+            "points": 0.499995
+          }
+        ],
+        "missing": [],
+        "reason": "Recorded exploitation; CVSS 7.5; EPSS 100.0%",
+        "note": "General review priority, not probability, victim count or asset-specific risk. A range covers missing CVSS/EPSS inputs within the current evidence state."
+      },
+      "signals": {
+        "cvss": 7.5,
+        "cvss_available": true,
+        "in_kev": true,
+        "epss": 0.99999,
+        "public_poc": true,
+        "missing_fields": [],
+        "wild_confirmation": true,
+        "ransomware_use": false,
+        "media_score": 0.0,
+        "poc_score": 8.0,
+        "exploit_ease": 10.0,
+        "tone_score": 0.0,
+        "branding": false,
+        "corroborated_exploit": false,
+        "independent_confirmations": 0,
+        "recent_exploitation": false,
+        "documented_campaign": false,
+        "latest_activity_date": null,
+        "evidence_fingerprint": "2bee5b2ff2d4abd1c5fb7c1e060f9b0e"
+      }
+    },
+    {
+      "cve_id": "CVE-2021-44228",
+      "baseline": {
+        "hype": 1.05,
+        "reality": 9,
+        "category": "Sleeper"
+      },
+      "proposed": {
+        "hype": 1.05,
+        "reality": 9.4,
+        "category": "Sleeper"
+      },
+      "assessment": {
+        "state": "documented-campaign",
+        "reality": 9,
+        "components": [
+          {
+            "label": "Trusted exploitation confirmation",
+            "points": 7
+          },
+          {
+            "label": "At least two explicitly independent confirmations",
+            "points": 1
+          },
+          {
+            "label": "Trusted documented campaign",
+            "points": 1
+          }
+        ],
+        "priority_band": 1,
+        "priority_reason": "Recorded exploitation; current activity not established",
+        "scale": "Not quantified",
+        "rubric": "v5-evidence-support"
+      },
+      "priority": {
+        "policy": "v6-threat-priority",
+        "reality": 9.4,
+        "upper_bound": 9.4,
+        "available": true,
+        "numeric_coverage": 1.0,
+        "components": [
+          {
+            "key": "observed",
+            "label": "Recorded exploitation baseline",
+            "points": 7.0
+          },
+          {
+            "key": "cvss",
+            "label": "Technical severity: CVSS 10",
+            "points": 1.5
+          },
+          {
+            "key": "epss",
+            "label": "Fresh EPSS: 100.00%",
+            "points": 0.499995
+          },
+          {
+            "key": "campaign",
+            "label": "Documented campaign",
+            "points": 0.4
+          }
+        ],
+        "missing": [],
+        "reason": "Recorded exploitation; CVSS 10; EPSS 100.0%",
+        "note": "General review priority, not probability, victim count or asset-specific risk. A range covers missing CVSS/EPSS inputs within the current evidence state."
+      },
+      "signals": {
+        "cvss": 10.0,
+        "cvss_available": true,
+        "in_kev": true,
+        "epss": 0.99999,
+        "public_poc": true,
+        "missing_fields": [],
+        "wild_confirmation": true,
+        "ransomware_use": true,
+        "media_score": 0.5,
+        "poc_score": 6.0,
+        "exploit_ease": 10.0,
+        "tone_score": 3.0,
+        "branding": false,
+        "corroborated_exploit": false,
+        "independent_confirmations": 2,
+        "recent_exploitation": false,
+        "documented_campaign": true,
+        "latest_activity_date": null,
+        "evidence_fingerprint": "9753095b56eecc582e2503da8fcaf9c1"
+      }
+    },
+    {
+      "cve_id": "CVE-2022-26134",
+      "baseline": {
+        "hype": 0.0,
+        "reality": 7,
+        "category": "Sleeper"
+      },
+      "proposed": {
+        "hype": 0.0,
+        "reality": 9.0,
+        "category": "Sleeper"
+      },
+      "assessment": {
+        "state": "confirmed-exploitation",
+        "reality": 7,
+        "components": [
+          {
+            "label": "Trusted exploitation confirmation",
+            "points": 7
+          }
+        ],
+        "priority_band": 1,
+        "priority_reason": "Recorded exploitation; current activity not established",
+        "scale": "Not quantified",
+        "rubric": "v5-evidence-support"
+      },
+      "priority": {
+        "policy": "v6-threat-priority",
+        "reality": 9.0,
+        "upper_bound": 9.0,
+        "available": true,
+        "numeric_coverage": 1.0,
+        "components": [
+          {
+            "key": "observed",
+            "label": "Recorded exploitation baseline",
+            "points": 7.0
+          },
+          {
+            "key": "cvss",
+            "label": "Technical severity: CVSS 9.8",
+            "points": 1.4700000000000002
+          },
+          {
+            "key": "epss",
+            "label": "Fresh EPSS: 100.00%",
+            "points": 0.499995
+          }
+        ],
+        "missing": [],
+        "reason": "Recorded exploitation; CVSS 9.8; EPSS 100.0%",
+        "note": "General review priority, not probability, victim count or asset-specific risk. A range covers missing CVSS/EPSS inputs within the current evidence state."
+      },
+      "signals": {
+        "cvss": 9.8,
+        "cvss_available": true,
+        "in_kev": true,
+        "epss": 0.99999,
+        "public_poc": true,
+        "missing_fields": [],
+        "wild_confirmation": true,
+        "ransomware_use": true,
+        "media_score": 0.0,
+        "poc_score": 2.0,
+        "exploit_ease": 10.0,
+        "tone_score": 0.0,
+        "branding": false,
+        "corroborated_exploit": false,
+        "independent_confirmations": 0,
+        "recent_exploitation": false,
+        "documented_campaign": false,
+        "latest_activity_date": null,
+        "evidence_fingerprint": "67cbad4823c9e5cf75ff021fec39aa15"
+      }
+    },
+    {
+      "cve_id": "CVE-2022-42889",
+      "baseline": {
+        "hype": 0.0,
+        "reality": 2,
+        "category": "Watch"
+      },
+      "proposed": {
+        "hype": 0.0,
+        "reality": 2.9,
+        "category": "Watch"
+      },
+      "assessment": {
+        "state": "public-poc",
+        "reality": 2,
+        "components": [
+          {
+            "label": "Published PoC artifact; functionality unverified",
+            "points": 2
+          }
+        ],
+        "priority_band": 3,
+        "priority_reason": "High fresh EPSS prediction; attacks unconfirmed",
+        "scale": "Not quantified",
+        "rubric": "v5-evidence-support"
+      },
+      "priority": {
+        "policy": "v6-threat-priority",
+        "reality": 2.9,
+        "upper_bound": 6.4,
+        "available": true,
+        "numeric_coverage": 0.5,
+        "components": [
+          {
+            "key": "epss",
+            "label": "Fresh EPSS: 99.93%",
+            "points": 2.498275
+          },
+          {
+            "key": "artifact",
+            "label": "Published PoC; attacks unconfirmed",
+            "points": 0.4
+          }
+        ],
+        "missing": [
+          {
+            "key": "cvss",
+            "label": "Technical severity unavailable",
+            "max_points": 3.5
+          }
+        ],
+        "reason": "Exploitation in attacks unconfirmed; severity unavailable; EPSS 99.9%",
+        "note": "General review priority, not probability, victim count or asset-specific risk. A range covers missing CVSS/EPSS inputs within the current evidence state."
+      },
+      "signals": {
+        "cvss": 0.0,
+        "cvss_available": false,
+        "in_kev": false,
+        "epss": 0.99931,
+        "public_poc": true,
+        "missing_fields": [],
+        "wild_confirmation": false,
+        "ransomware_use": false,
+        "media_score": 0.0,
+        "poc_score": 2.0,
+        "exploit_ease": 0.0,
+        "tone_score": 0.0,
+        "branding": false,
+        "corroborated_exploit": false,
+        "independent_confirmations": 0,
+        "recent_exploitation": false,
+        "documented_campaign": false,
+        "latest_activity_date": null,
+        "evidence_fingerprint": "cb88d2d41883dc6b53a988d9ba86f1a5"
+      }
+    },
+    {
+      "cve_id": "CVE-2024-4577",
+      "baseline": {
+        "hype": 1.55,
+        "reality": 7,
+        "category": "Sleeper"
+      },
+      "proposed": {
+        "hype": 1.55,
+        "reality": 9.0,
+        "category": "Sleeper"
+      },
+      "assessment": {
+        "state": "confirmed-exploitation",
+        "reality": 7,
+        "components": [
+          {
+            "label": "Trusted exploitation confirmation",
+            "points": 7
+          }
+        ],
+        "priority_band": 1,
+        "priority_reason": "Recorded exploitation; current activity not established",
+        "scale": "Not quantified",
+        "rubric": "v5-evidence-support"
+      },
+      "priority": {
+        "policy": "v6-threat-priority",
+        "reality": 9.0,
+        "upper_bound": 9.0,
+        "available": true,
+        "numeric_coverage": 1.0,
+        "components": [
+          {
+            "key": "observed",
+            "label": "Recorded exploitation baseline",
+            "points": 7.0
+          },
+          {
+            "key": "cvss",
+            "label": "Technical severity: CVSS 9.8",
+            "points": 1.4700000000000002
+          },
+          {
+            "key": "epss",
+            "label": "Fresh EPSS: 99.99%",
+            "points": 0.499935
+          }
+        ],
+        "missing": [],
+        "reason": "Recorded exploitation; CVSS 9.8; EPSS 100.0%",
+        "note": "General review priority, not probability, victim count or asset-specific risk. A range covers missing CVSS/EPSS inputs within the current evidence state."
+      },
+      "signals": {
+        "cvss": 9.8,
+        "cvss_available": true,
+        "in_kev": true,
+        "epss": 0.99987,
+        "public_poc": true,
+        "missing_fields": [],
+        "wild_confirmation": true,
+        "ransomware_use": true,
+        "media_score": 0.5,
+        "poc_score": 2.0,
+        "exploit_ease": 10.0,
+        "tone_score": 5.0,
+        "branding": false,
+        "corroborated_exploit": false,
+        "independent_confirmations": 0,
+        "recent_exploitation": false,
+        "documented_campaign": false,
+        "latest_activity_date": null,
+        "evidence_fingerprint": "419c1681c62e56ce11480a233e2f6909"
+      }
+    },
+    {
+      "cve_id": "CVE-2026-109618",
+      "baseline": {
+        "hype": 6.95,
+        "reality": 9,
+        "category": "Earned the hype"
+      },
+      "proposed": {
+        "hype": 6.95,
+        "reality": 9.9,
+        "category": "Earned the hype"
+      },
+      "assessment": {
+        "state": "documented-campaign",
+        "reality": 9,
+        "components": [
+          {
+            "label": "Trusted exploitation confirmation",
+            "points": 7
+          },
+          {
+            "label": "Dated attack observation in the last 30 days",
+            "points": 1
+          },
+          {
+            "label": "Trusted documented campaign",
+            "points": 1
+          }
+        ],
+        "priority_band": 0,
+        "priority_reason": "Recent observed exploitation",
+        "scale": "Not quantified",
+        "rubric": "v5-evidence-support"
+      },
+      "priority": {
+        "policy": "v6-threat-priority",
+        "reality": 9.9,
+        "upper_bound": 9.9,
+        "available": true,
+        "numeric_coverage": 1.0,
+        "components": [
+          {
+            "key": "observed",
+            "label": "Recorded exploitation baseline",
+            "points": 7.0
+          },
+          {
+            "key": "cvss",
+            "label": "Technical severity: CVSS 9.2",
+            "points": 1.38
+          },
+          {
+            "key": "epss",
+            "label": "Fresh EPSS: 100.00%",
+            "points": 0.499995
+          },
+          {
+            "key": "campaign",
+            "label": "Documented campaign",
+            "points": 0.4
+          },
+          {
+            "key": "recent",
+            "label": "Explicitly dated attack in the last 30 days",
+            "points": 0.6
+          }
+        ],
+        "missing": [],
+        "reason": "Recorded exploitation; CVSS 9.2; EPSS 100.0%",
+        "note": "General review priority, not probability, victim count or asset-specific risk. A range covers missing CVSS/EPSS inputs within the current evidence state."
+      },
+      "signals": {
+        "cvss": 9.2,
+        "cvss_available": true,
+        "in_kev": true,
+        "epss": 0.99999,
+        "public_poc": true,
+        "missing_fields": [],
+        "wild_confirmation": true,
+        "ransomware_use": false,
+        "media_score": 9.5,
+        "poc_score": 2.0,
+        "exploit_ease": 4.0,
+        "tone_score": 5.0,
+        "branding": false,
+        "corroborated_exploit": false,
+        "independent_confirmations": 1,
+        "recent_exploitation": true,
+        "documented_campaign": true,
+        "latest_activity_date": "2026-10-29",
+        "evidence_fingerprint": "1e258c52f15a31819804a0031f794430"
+      }
+    },
+    {
+      "cve_id": "CVE-2026-109619",
+      "baseline": {
+        "hype": 6.95,
+        "reality": 9,
+        "category": "Earned the hype"
+      },
+      "proposed": {
+        "hype": 6.95,
+        "reality": 9.9,
+        "category": "Earned the hype"
+      },
+      "assessment": {
+        "state": "documented-campaign",
+        "reality": 9,
+        "components": [
+          {
+            "label": "Trusted exploitation confirmation",
+            "points": 7
+          },
+          {
+            "label": "Dated attack observation in the last 30 days",
+            "points": 1
+          },
+          {
+            "label": "Trusted documented campaign",
+            "points": 1
+          }
+        ],
+        "priority_band": 0,
+        "priority_reason": "Recent observed exploitation",
+        "scale": "Not quantified",
+        "rubric": "v5-evidence-support"
+      },
+      "priority": {
+        "policy": "v6-threat-priority",
+        "reality": 9.9,
+        "upper_bound": 9.9,
+        "available": true,
+        "numeric_coverage": 1.0,
+        "components": [
+          {
+            "key": "observed",
+            "label": "Recorded exploitation baseline",
+            "points": 7.0
+          },
+          {
+            "key": "cvss",
+            "label": "Technical severity: CVSS 9.2",
+            "points": 1.38
+          },
+          {
+            "key": "epss",
+            "label": "Fresh EPSS: 100.00%",
+            "points": 0.499995
+          },
+          {
+            "key": "campaign",
+            "label": "Documented campaign",
+            "points": 0.4
+          },
+          {
+            "key": "recent",
+            "label": "Explicitly dated attack in the last 30 days",
+            "points": 0.6
+          }
+        ],
+        "missing": [],
+        "reason": "Recorded exploitation; CVSS 9.2; EPSS 100.0%",
+        "note": "General review priority, not probability, victim count or asset-specific risk. A range covers missing CVSS/EPSS inputs within the current evidence state."
+      },
+      "signals": {
+        "cvss": 9.2,
+        "cvss_available": true,
+        "in_kev": true,
+        "epss": 0.99999,
+        "public_poc": false,
+        "missing_fields": [],
+        "wild_confirmation": true,
+        "ransomware_use": false,
+        "media_score": 9.5,
+        "poc_score": 0.0,
+        "exploit_ease": 4.0,
+        "tone_score": 5.0,
+        "branding": false,
+        "corroborated_exploit": false,
+        "independent_confirmations": 1,
+        "recent_exploitation": true,
+        "documented_campaign": true,
+        "latest_activity_date": "2026-10-29",
+        "evidence_fingerprint": "b1afbf9c398d78c03133ebf882a3470d"
+      }
+    },
+    {
+      "cve_id": "CVE-2026-111497",
+      "baseline": {
+        "hype": 3.85,
+        "reality": 7,
+        "category": "Sleeper"
+      },
+      "proposed": {
+        "hype": 3.85,
+        "reality": 8.8,
+        "category": "Sleeper"
+      },
+      "assessment": {
+        "state": "confirmed-exploitation",
+        "reality": 7,
+        "components": [
+          {
+            "label": "Trusted exploitation confirmation",
+            "points": 7
+          }
+        ],
+        "priority_band": 1,
+        "priority_reason": "Recorded exploitation; current activity not established",
+        "scale": "Not quantified",
+        "rubric": "v5-evidence-support"
+      },
+      "priority": {
+        "policy": "v6-threat-priority",
+        "reality": 8.8,
+        "upper_bound": 8.8,
+        "available": true,
+        "numeric_coverage": 1.0,
+        "components": [
+          {
+            "key": "observed",
+            "label": "Recorded exploitation baseline",
+            "points": 7.0
+          },
+          {
+            "key": "cvss",
+            "label": "Technical severity: CVSS 9.2",
+            "points": 1.38
+          },
+          {
+            "key": "epss",
+            "label": "Fresh EPSS: 82.64%",
+            "points": 0.413205
+          }
+        ],
+        "missing": [],
+        "reason": "Recorded exploitation; CVSS 9.2; EPSS 82.6%",
+        "note": "General review priority, not probability, victim count or asset-specific risk. A range covers missing CVSS/EPSS inputs within the current evidence state."
+      },
+      "signals": {
+        "cvss": 9.2,
+        "cvss_available": true,
+        "in_kev": true,
+        "epss": 0.82641,
+        "public_poc": false,
+        "missing_fields": [],
+        "wild_confirmation": true,
+        "ransomware_use": false,
+        "media_score": 3.5,
+        "poc_score": 0.0,
+        "exploit_ease": 4.0,
+        "tone_score": 7.0,
+        "branding": false,
+        "corroborated_exploit": false,
+        "independent_confirmations": 0,
+        "recent_exploitation": false,
+        "documented_campaign": false,
+        "latest_activity_date": null,
+        "evidence_fingerprint": "6dfd1b5276ff4688dffc25b92f6f991a"
+      }
+    },
+    {
+      "cve_id": "CVE-2026-98432",
+      "baseline": {
+        "hype": 1.35,
+        "reality": 4,
+        "category": "Watch"
+      },
+      "proposed": {
+        "hype": 1.35,
+        "reality": 4.3,
+        "category": "Watch"
+      },
+      "assessment": {
+        "state": "corroborated-exploit",
+        "reality": 4,
+        "components": [
+          {
+            "label": "Explicit trusted technical verification",
+            "points": 4
+          }
+        ],
+        "priority_band": 2,
+        "priority_reason": "Technically corroborated exploit; attacks unconfirmed",
+        "scale": "Not quantified",
+        "rubric": "v5-evidence-support"
+      },
+      "priority": {
+        "policy": "v6-threat-priority",
+        "reality": 4.3,
+        "upper_bound": 4.3,
+        "available": true,
+        "numeric_coverage": 1.0,
+        "components": [
+          {
+            "key": "cvss",
+            "label": "Technical severity: CVSS 9.8",
+            "points": 3.4300000000000006
+          },
+          {
+            "key": "epss",
+            "label": "Fresh EPSS: 0.46%",
+            "points": 0.011425000000000001
+          },
+          {
+            "key": "artifact",
+            "label": "Technically corroborated exploit",
+            "points": 0.9
+          }
+        ],
+        "missing": [],
+        "reason": "Exploitation in attacks unconfirmed; CVSS 9.8; EPSS 0.5%",
+        "note": "General review priority, not probability, victim count or asset-specific risk. A range covers missing CVSS/EPSS inputs within the current evidence state."
+      },
+      "signals": {
+        "cvss": 9.8,
+        "cvss_available": true,
+        "in_kev": false,
+        "epss": 0.00457,
+        "public_poc": false,
+        "missing_fields": [],
+        "wild_confirmation": false,
+        "ransomware_use": false,
+        "media_score": 1.0,
+        "poc_score": 0.0,
+        "exploit_ease": 10.0,
+        "tone_score": 3.0,
+        "branding": false,
+        "corroborated_exploit": true,
+        "independent_confirmations": 0,
+        "recent_exploitation": false,
+        "documented_campaign": false,
+        "latest_activity_date": null,
+        "evidence_fingerprint": "b634ae3b6425e625ad92a47d9a7bafcc"
+      }
+    }
+  ],
+  "seconds": 25.72
+}
