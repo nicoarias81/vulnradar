@@ -145,6 +145,18 @@ def load_llm_config(
     )
 
 
+def _timeout(cfg: "LlmConfig") -> tuple[float, float]:
+    """(connect, read). Un host inalcanzable debe fallar en segundos, no en 60 s.
+
+    Medido el 11-nov-2026 en prod: el gateway (192.168.10.5:4000) es una IP de la
+    LAN de desarrollo, inruteable desde Hetzner. Con un unico timeout de 60 s,
+    cada llamada esperaba el minuto completo antes de fallar y el enrich gastaba
+    dos timeouts por ciclo sin producir nada.
+    """
+    connect = float(os.environ.get("LLM_CONNECT_TIMEOUT") or 5)
+    return (connect, float(cfg.timeout_seconds))
+
+
 def complete(
     prompt: str,
     *,
@@ -191,7 +203,7 @@ def complete_messages(
     else:
         raise LlmConfigError(f"LLM_API_STYLE no soportado: {cfg.style!r} (responses|chat)")
 
-    response = http.post(url, json=payload, headers=headers, timeout=cfg.timeout_seconds)
+    response = http.post(url, json=payload, headers=headers, timeout=_timeout(cfg))
     try:
         response.raise_for_status()
     except requests.HTTPError as exc:
@@ -247,7 +259,7 @@ def list_models(
     headers = {}
     if cfg.api_key:
         headers["Authorization"] = f"Bearer {cfg.api_key}"
-    response = http.get(f"{cfg.base_url}/models", headers=headers, timeout=cfg.timeout_seconds)
+    response = http.get(f"{cfg.base_url}/models", headers=headers, timeout=_timeout(cfg))
     response.raise_for_status()
     data = response.json()
     return [item.get("id") for item in data.get("data") or [] if item.get("id")]

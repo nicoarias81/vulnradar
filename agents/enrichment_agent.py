@@ -355,8 +355,10 @@ def load_attention(conn, limit=15, *, session=None) -> dict:
             if menciones:
                 con_hn += 1
         nuevas = upsert_media_mentions(conn, menciones)
+        # 6 h y no 24: con el orden nuevo los 15 objetivos de cada ciclo son los
+        # CVE recientes/KEV, y esos cambian de atencion en horas, no en dias.
         conn.execute("""INSERT INTO attention_checks(cve_id,next_check_at)
-            VALUES (?,CURRENT_TIMESTAMP+INTERVAL '24 hours')
+            VALUES (?,CURRENT_TIMESTAMP+INTERVAL '6 hours')
             ON CONFLICT(cve_id) DO UPDATE SET checked_at=CURRENT_TIMESTAMP,
                 next_check_at=excluded.next_check_at""", (cve_id,))
         total += sum(nuevas.values())
@@ -369,18 +371,28 @@ def select_attention_targets(conn, limit=40) -> list:
 
     `cves.published` is ISO TEXT ('2026-10-31T10:11:47.188Z'): it is compared as
     text against an ISO date, not cast to timestamp (which fails when empty).
+
+    Orden: primero lo nuevo, despues KEV/PoC. Antes ordenaba por
+    `ac.next_check_at ASC NULLS FIRST`, asi que la cola arrancaba en el backlog
+    mas viejo jamas consultado (medido el 11-nov-2026: los 15 objetivos del ciclo
+    eran CVE-2007-*, sin una sola mencion en Google ni HN) y con 424k CVEs a 15
+    por ciclo no llegaba nunca a lo reciente.
     """
     rows = conn.execute("""
         SELECT e.cve_id AS cve_id, e.brand_name AS brand_name
         FROM enrichments e
-        LEFT JOIN cves c ON c.cve_id = e.cve_id
+        JOIN cves c ON c.cve_id = e.cve_id
         LEFT JOIN attention_checks ac ON ac.cve_id=e.cve_id
-        WHERE (COALESCE(e.poc_count, 0) > 0 OR COALESCE(e.in_kev, 0) = 1
+        WHERE c.record_state='PUBLISHED'
+          AND (COALESCE(e.poc_count, 0) > 0 OR COALESCE(e.in_kev, 0) = 1
            OR c.published >= to_char(CURRENT_TIMESTAMP - INTERVAL '60 days', 'YYYY-MM-DD'))
           AND (ac.next_check_at IS NULL OR ac.next_check_at <= CURRENT_TIMESTAMP)
-          AND c.record_state='PUBLISHED'
-        ORDER BY ac.next_check_at ASC NULLS FIRST, COALESCE(e.in_kev, 0) DESC,
-                 COALESCE(e.poc_count, 0) DESC, c.published DESC NULLS LAST, e.cve_id
+        ORDER BY CASE WHEN c.published >= to_char(CURRENT_TIMESTAMP - INTERVAL '30 days', 'YYYY-MM-DD')
+                      THEN 0 ELSE 1 END,
+                 COALESCE(e.in_kev, 0) DESC,
+                 COALESCE(e.poc_count, 0) DESC,
+                 c.published DESC NULLS LAST,
+                 e.cve_id
         LIMIT ?
     """, (max(0, int(limit)),)).fetchall()
     return [(row["cve_id"], row["brand_name"]) for row in rows]
@@ -466,6 +478,7 @@ RERANK_MAX_ENTRIES = 40
 # no terminaba nunca (40+ min sin scoring). El contador por fuente permitia ese
 # desperdicio: 15 feeds x 2 timeouts.
 _LLM_FAILURES = 0
+_LLM_UNREACHABLE = False
 
 
 def reset_llm_breaker() -> None:
@@ -474,8 +487,36 @@ def reset_llm_breaker() -> None:
     _LLM_FAILURES = 0
 
 
+def probe_llm(session=None, read_timeout=10) -> bool:
+    """Un GET /models por ciclo: si el gateway no responde, el ciclo va sin LLM.
+
+    Comprobado el 11-nov-2026: en prod el base_url apunta a la LAN de desarrollo
+    y es inruteable. Sin este preflight el ciclo pagaba dos timeouts completos
+    (uno por lote) para descubrir siempre lo mismo.
+    """
+    global _LLM_UNREACHABLE
+    try:
+        cfg = llm_client.load_llm_config()
+    except Exception as exc:
+        _LLM_UNREACHABLE = True
+        print(f"llm: configuración inválida: {str(exc)[:100]}")
+        return False
+    headers = {"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {}
+    connect = float(os.environ.get("LLM_CONNECT_TIMEOUT") or 5)
+    http = session or requests
+    try:
+        http.get(f"{cfg.base_url}/models", headers=headers, timeout=(connect, read_timeout))
+    except Exception as exc:
+        _LLM_UNREACHABLE = True
+        print(f"llm: gateway inalcanzable en {cfg.base_url} ({type(exc).__name__}); "
+              f"ciclo sin rerank ni tone")
+        return False
+    _LLM_UNREACHABLE = False
+    return True
+
+
 def llm_available() -> bool:
-    return _LLM_FAILURES < RERANK_MAX_FAILURES
+    return not _LLM_UNREACHABLE and _LLM_FAILURES < RERANK_MAX_FAILURES
 # Advisories with the CVE in the headline: they skip the model, but a catalog
 # like MSRC's carries thousands of entries and only the recent stretch matters.
 REGEX_MAX_ENTRIES = 250
@@ -1134,8 +1175,11 @@ def run(*, skip_kev=False, skip_epss=False, skip_rss=False, skip_github=False,
     path = init_db(db_path)  # idempotent: creates media_mentions when missing
     conn = get_db(path)
     reset_llm_breaker()  # el presupuesto de fallos es por ciclo
-    summary = {"kev": 0, "epss": 0, "rss": {}, "poc": 0, "tone": 0, "attention": {}}
     skip_llm = skip_llm or os.getenv('LLM_PROVIDER', '').lower() == 'none'
+    # Con un completer inyectado (tests) no se toca la red.
+    if not skip_llm and completer is None and not probe_llm(session=session):
+        skip_llm = True
+    summary = {"kev": 0, "epss": 0, "rss": {}, "poc": 0, "tone": 0, "attention": {}}
     errors = []
     def step(name, fn):
         result = run_source(conn, name, fn)
