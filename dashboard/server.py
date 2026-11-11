@@ -159,10 +159,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 row = conn.execute(
                     """
                     SELECT (SELECT max(calculated_at) FROM scores) AS scored,
-                           (SELECT max(created_at) FROM cves) AS captured,
+                           (SELECT max(synced_at) FROM cves) AS captured,
                            extract(epoch FROM (now() - greatest(
                                (SELECT max(calculated_at) FROM scores),
-                               (SELECT max(created_at) FROM cves)))) AS age
+                               (SELECT max(synced_at) FROM cves)))) AS age
                     """
                 ).fetchone()
             finally:
