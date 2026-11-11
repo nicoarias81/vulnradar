@@ -84,9 +84,11 @@ sources:
     query_template: "{cve_id} poc"
 
   # Press coverage for the CVEs that matter even when they are not in today's
-  # feeds: KEV ones, ones with PoCs and freshly published ones. Google News
-  # answers 503 from the VPS, so the cycle falls back to Hacker News (Algolia).
+  # feeds: KEV ones, ones with PoCs and freshly published ones. Desde el VPS
+  # Google responde 200 (medido 11-nov-2026: 15/15 objetivos con menciones), asi
+  # que 40 por ciclo cubren los CVE recientes/KEV y quedan de reserva para el
+  # rechequeo de 6 h.
   attention:
     enabled: true
-    limit: 15
+    limit: 40
 
