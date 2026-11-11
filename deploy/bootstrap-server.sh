@@ -57,3 +57,11 @@ fi
 echo "data: $(du -sh "$APP/data" 2>/dev/null | cut -f1 || echo empty)"
 echo "free disk: $(df -h / | awk 'NR==2{print $4}')"
 echo "port 8501: $(ss -ltn | grep -c ':8501 ' || true) listener(s) already running"
+
+# Watchdog del worker: `restart: always` NO revive un `docker stop` manual ni
+# cubre el caso del 6-nov-2026 (worker muerto 5 dias, catalogo congelado y la UI
+# sirviendo datos viejos como actuales). Cada 5 min lo levanta si esta parado.
+(crontab -l 2>/dev/null | grep -v "vulnradar-worker-watchdog"
+ echo '*/5 * * * * docker inspect -f {{.State.Running}} vulnradar-worker-1 2>/dev/null | grep -q true || (echo "$(date -Is) worker caido, arrancando" >> /var/log/vulnradar-worker-watchdog.log; docker start vulnradar-worker-1 >> /var/log/vulnradar-worker-watchdog.log 2>&1)'
+) | crontab -
+echo "worker watchdog: $(crontab -l | grep -c vulnradar-worker-watchdog) entrada(s)"
