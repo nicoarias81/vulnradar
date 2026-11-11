@@ -460,6 +460,22 @@ RERANK_SUMMARY_CHARS = 180
 # Cap per feed and per run: rerank is the expensive step (LLM), and the feeds
 # republish dozens of old items that bring no new mentions.
 RERANK_MAX_ENTRIES = 40
+
+# El presupuesto de fallos es del ciclo, no de la fuente. Medido el 11-nov-2026:
+# con el gateway devolviendo ReadTimeout, cada feed gastaba 2 x 60 s y el enrich
+# no terminaba nunca (40+ min sin scoring). El contador por fuente permitia ese
+# desperdicio: 15 feeds x 2 timeouts.
+_LLM_FAILURES = 0
+
+
+def reset_llm_breaker() -> None:
+    """Se llama al empezar cada ciclo: un LLM recuperado se vuelve a intentar."""
+    global _LLM_FAILURES
+    _LLM_FAILURES = 0
+
+
+def llm_available() -> bool:
+    return _LLM_FAILURES < RERANK_MAX_FAILURES
 # Advisories with the CVE in the headline: they skip the model, but a catalog
 # like MSRC's carries thousands of entries and only the recent stretch matters.
 REGEX_MAX_ENTRIES = 250
@@ -495,25 +511,28 @@ def rerank_entries(entries, *, config=None, completer=None, batch_size=RERANK_BA
 
     Same order as `entries`. If the LLM fails on a batch, those entries stay
     unreranked (cve_id None) and the caller decides: the feed is not lost.
+    The failure budget is shared by every feed in the cycle (`_LLM_FAILURES`):
+    once the gateway stops answering, later feeds do not each pay 2 more
+    timeouts before giving up.
     """
+    global _LLM_FAILURES
     call = completer or (lambda prompt: llm_client.complete(
         prompt, system=RERANK_SYSTEM, config=config))
     out: list = [{} for _ in entries]
-    failures = 0
     for start in range(0, len(entries), batch_size):
+        if not llm_available():
+            break
         chunk = entries[start:start + batch_size]
         try:
             reply = call(build_rerank_prompt(chunk))
         except Exception as exc:  # a dead LLM must not take the enrich down
             print(f"rerank: {type(exc).__name__}: {str(exc)[:120]}")
-            # Two dead batches in a row mean the LLM is not going to answer this
-            # cycle: burning 60 s per remaining batch only delays scoring.
-            failures += 1
-            if failures >= RERANK_MAX_FAILURES:
-                print(f"rerank: giving up after {failures} failed batches")
+            _LLM_FAILURES += 1
+            if not llm_available():
+                print(f"rerank: giving up after {_LLM_FAILURES} failed batches")
                 break
             continue
-        failures = 0
+        _LLM_FAILURES = 0
         for item in parse_rerank_reply(reply):
             index = item.get("i")
             if not isinstance(index, int) or not 1 <= index <= len(chunk):
@@ -627,7 +646,7 @@ def load_rss(conn, feeds, *, session=None, timeout=30, rerank=False,
             record_run(conn, 'feed:' + url, 'ERROR', {'error':type(exc).__name__})
             continue
         entries = parse_feed(content, source=_host(url))
-        if rerank and url not in regex_set:
+        if rerank and url not in regex_set and llm_available():
             # RSS rotates slowly: what was already reranked is not sent to the
             # LLM again (measured: ~5 min of model per cycle for 0 new mentions).
             known = _reranked_urls(conn, entries)
@@ -1114,6 +1133,7 @@ def run(*, skip_kev=False, skip_epss=False, skip_rss=False, skip_github=False,
     sources = load_sources_config(sources_path)
     path = init_db(db_path)  # idempotent: creates media_mentions when missing
     conn = get_db(path)
+    reset_llm_breaker()  # el presupuesto de fallos es por ciclo
     summary = {"kev": 0, "epss": 0, "rss": {}, "poc": 0, "tone": 0, "attention": {}}
     skip_llm = skip_llm or os.getenv('LLM_PROVIDER', '').lower() == 'none'
     errors = []

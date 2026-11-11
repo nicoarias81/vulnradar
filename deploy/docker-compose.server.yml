@@ -80,7 +80,12 @@ services:
     volumes:
       - ../data:/app/data
     networks: [default, litellm, db]
-    restart: unless-stopped
+    # always, not unless-stopped: on 2026-11-06 the worker was SIGKILLed during a
+    # host reboot (exit 137) and, having been seen as stopped, never came back.
+    # It sat dead for five days while every other container restarted, so the
+    # catalog silently went stale. A manual stop can be undone with `docker stop`
+    # + `compose up -d`, but silent staleness cannot.
+    restart: always
     # A sync/enrich cycle can take a while; don't let SIGTERM cut a write short.
     stop_grace_period: 2m
     healthcheck:

@@ -5,7 +5,16 @@ batch, and RFC 822 dates landing in a column that every window compares as text.
 """
 import time
 
+import pytest
+
 from agents import enrichment_agent as agent
+
+
+@pytest.fixture(autouse=True)
+def _fresh_breaker():
+    agent.reset_llm_breaker()
+    yield
+    agent.reset_llm_breaker()
 
 
 def test_gives_up_after_two_consecutive_failed_batches():
@@ -54,3 +63,24 @@ def test_mentions_from_rerank_stores_iso_dates():
 
     # An RFC 822 string sorts after every ISO date and defeats the 30 day window.
     assert mentions[0]["published"] == "2026-09-30T07:00:00Z"
+
+
+def test_failure_budget_is_shared_by_every_feed_in_the_cycle():
+    """15 feeds x 2 timeouts de 60 s dejaban el enrich sin scoring durante 40 min."""
+    calls = []
+
+    def boom(prompt):
+        calls.append(prompt)
+        raise TimeoutError("litellm read timeout")
+
+    entries = [{"title": f"CVE-2026-2222 {i}"} for i in range(3)]
+
+    agent.rerank_entries(entries, completer=boom, batch_size=3)   # primer feed: gasta el presupuesto
+    agent.rerank_entries(entries, completer=boom, batch_size=3)   # segundo feed: no debe llamar
+    agent.rerank_entries(entries, completer=boom, batch_size=3)
+
+    assert len(calls) == agent.RERANK_MAX_FAILURES
+    assert agent.llm_available() is False
+
+    agent.reset_llm_breaker()
+    assert agent.llm_available() is True

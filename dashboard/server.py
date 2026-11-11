@@ -78,6 +78,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path in ("/health", "/_stcore/health"):
             self._send(200, b"ok", "text/plain; charset=utf-8")
             return
+        if path == "/health/data":
+            self._health_data()
+            return
         if path == "/favicon.ico":
             self._send(204, b"", "image/x-icon")
             return
@@ -139,6 +142,44 @@ class DashboardHandler(BaseHTTPRequestHandler):
             error = "Invalid username or password."
         html = login_html(error=error)
         self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _health_data(self) -> None:
+        """Freshness probe: 503 when the catalog stopped moving.
+
+        Liveness (`/health`) only proves the process answers. On 2026-11-06 the
+        worker died and the dashboard kept serving five-day-old data as if it
+        were current; a probe that reads the timestamps is the difference between
+        "up" and "up to date". Kept separate from `/health` so a stale catalog
+        never restarts the web container.
+        """
+        stale_after = 3 * 3600  # three worker cycles (900s each) plus slack
+        try:
+            conn = get_db()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT (SELECT max(calculated_at) FROM scores) AS scored,
+                           (SELECT max(created_at) FROM cves) AS captured,
+                           extract(epoch FROM (now() - greatest(
+                               (SELECT max(calculated_at) FROM scores),
+                               (SELECT max(created_at) FROM cves)))) AS age
+                    """
+                ).fetchone()
+            finally:
+                conn.close()
+        except Exception as exc:  # DB down is its own failure, reported as such
+            self._send(503, json.dumps({"status": "database-unavailable", "error": str(exc)[:200]}).encode(), "application/json")
+            return
+        age = float(row["age"]) if row and row["age"] is not None else None
+        stale = age is None or age > stale_after
+        payload = {
+            "status": "stale" if stale else "fresh",
+            "last_score": row["scored"].isoformat() if row and row["scored"] else None,
+            "last_capture": row["captured"].isoformat() if row and row["captured"] else None,
+            "age_seconds": int(age) if age is not None else None,
+            "stale_after_seconds": stale_after,
+        }
+        self._send(503 if stale else 200, json.dumps(payload).encode(), "application/json")
 
     def _products(self, qp: dict) -> None:
         """Product filter autocomplete.
