@@ -5,8 +5,8 @@ import threading
 import pytest
 from core.db import init_db,get_db
 from core.evidence import observe
-from core.primary_assertions import VERSION,SOURCE
-from agents.evidence_backfill import (run_batch,ensure_windows,status,FetchError,BudgetExceeded,Client,STATE)
+from core.primary_assertions import VERSION,SOURCE,primary_url
+from agents.evidence_backfill import (run_batch,ensure_windows,status,FetchError,BudgetExceeded,Client,STATE,reclassify_no_source)
 from agents.sync_agent import get_state
 from agents.scoring_agent import scoring_lock,score_all
 from dashboard.data import load_score
@@ -59,7 +59,7 @@ def test_thirty_day_boundaries_are_disjoint_resumable_and_not_a_sliding_cursor(c
     assert second['history_until_exclusive']==first['history_from']
     assert second['cves']==1
     assert conn.execute('SELECT count(*) FROM primary_backfill_tasks').fetchone()[0]==3
-    assert conn.execute("SELECT state FROM primary_backfill_windows WHERE kind='history' ORDER BY id LIMIT 1").fetchone()[0]=='partial'
+    assert conn.execute("SELECT state FROM primary_backfill_windows WHERE kind='history' ORDER BY id LIMIT 1").fetchone()[0]=='complete'
 
 
 def test_service_waits_for_initial_catalog_import_instead_of_skipping_empty_months(conn):
@@ -81,8 +81,8 @@ def test_new_head_cves_are_processed_while_historical_cohort_remains_pending(con
     ensure_windows(conn,today=TODAY)
     new='CVE-2026-10002';add_cve(conn,new,TODAY+timedelta(days=1))
     run_batch(conn,batch_size=1,today=TODAY+timedelta(days=1),client=FakeClient(),discover=False)
-    task=conn.execute('SELECT state FROM primary_backfill_tasks WHERE cve_id=?',(new,)).fetchone()
-    assert task[0]=='needs_review'
+    task=conn.execute('SELECT state,error FROM primary_backfill_tasks WHERE cve_id=?',(new,)).fetchone()
+    assert task[0]=='no_source' and task[1]=='no_primary_reference'
     assert conn.execute('SELECT state FROM primary_backfill_tasks WHERE cve_id=?',(CVE,)).fetchone()[0]=='pending'
     assert get_state(conn,STATE+'anchor')==(TODAY+timedelta(days=1)).isoformat()
 
@@ -109,7 +109,7 @@ def test_grounded_assertion_reaches_scoring_snapshot_without_manual_cve_exceptio
     assert signals['independent_confirmations']==0
     assert row['wild_confirmation']==1
     html=assessment_html(row,[])
-    assert 'automatic extraction' in html and 'not independently reviewed' in html and URL in html
+    assert 'automatic extraction' in html and 'not independently reviewed' in html and primary_url(URL)[0] in html
     assert result['outcomes']=={'done':1}
 
 
@@ -222,7 +222,7 @@ def test_document_redirect_is_revalidated_and_never_contacts_private_destination
     http=HTTP([Response(status=302,headers={'Location':'https://127.0.0.1/private'})])
     client=Client(conn,session=http,cache=tmp_path/'cache',delay=0)
     with pytest.raises(FetchError,match='redirect_not_primary'):client.document(URL)
-    assert http.urls==[URL]
+    assert http.urls==[primary_url(URL)[0]]
 
 
 def test_body_cache_is_bounded_deduplicated_and_reconstructs_original_bytes(conn,tmp_path):
@@ -232,6 +232,47 @@ def test_body_cache_is_bounded_deduplicated_and_reconstructs_original_bytes(conn
     assert len(http.urls)==1 and first['source_sha256']==second['source_sha256'] and response.closed
     path=tmp_path/'cache'/(first['source_sha256']+'.html.gz')
     assert gzip.decompress(path.read_bytes())==response.body
+
+
+def test_missing_primary_reference_is_terminal_and_not_retried(conn):
+    add_cve(conn,CVE,TODAY)
+    first=FakeClient()
+    run_batch(conn,batch_size=1,client=first,discover=True)
+    assert first.discoveries==1 and not first.calls
+    row=conn.execute('SELECT state,error FROM primary_backfill_tasks WHERE cve_id=?',(CVE,)).fetchone()
+    assert row['state']=='no_source' and row['error']=='no_primary_reference'
+    second=FakeClient()
+    run_batch(conn,batch_size=5,client=second,discover=True)
+    assert second.discoveries==0 and second.calls==[]
+    assert conn.execute('SELECT state FROM primary_backfill_tasks WHERE cve_id=?',(CVE,)).fetchone()[0]=='no_source'
+
+
+def test_trailing_slash_references_are_fetched_once(conn):
+    bare='https://www.mandiant.com/resources/blog/uat-example'
+    add_cve(conn,CVE,TODAY,[bare+'/',bare])
+    client=FakeClient()
+    run_batch(conn,batch_size=1,client=client,discover=False)
+    assert client.calls==[bare]
+
+
+def test_reclassify_no_source_leaves_candidates_and_other_errors(conn):
+    other,gap='CVE-2026-10002','CVE-2026-10003'
+    add_cve(conn,CVE,TODAY);add_cve(conn,other,TODAY);add_cve(conn,gap,TODAY)
+    ensure_windows(conn,today=TODAY)
+    conn.execute("""UPDATE primary_backfill_tasks SET state='needs_review', error='no_primary_reference',
+        progress='{"urls":[],"candidates":0,"accepted":0,"inspected":0,"errors":[{"code":"no_primary_reference"}]}'::jsonb
+        WHERE cve_id=?""",(CVE,))
+    conn.execute("""UPDATE primary_backfill_tasks SET state='needs_review', error=NULL,
+        progress='{"urls":["https://unit42.paloaltonetworks.com/x"],"candidates":1,"accepted":0,"inspected":1,"errors":[]}'::jsonb
+        WHERE cve_id=?""",(other,))
+    conn.execute("""UPDATE primary_backfill_tasks SET state='needs_review', error='network_error',
+        progress='{"urls":[],"candidates":0,"accepted":0,"inspected":0,"errors":[{"code":"network_error"}]}'::jsonb
+        WHERE cve_id=?""",(gap,))
+    conn.commit()
+    assert reclassify_no_source(conn)=={'reclassified':1}
+    states={row['cve_id']:row['state'] for row in conn.execute('SELECT cve_id,state FROM primary_backfill_tasks')}
+    assert states[CVE]=='no_source' and states[other]=='needs_review' and states[gap]=='needs_review'
+    assert reclassify_no_source(conn)=={'reclassified':0}
 
 
 def test_oversized_document_is_not_cached_or_interpreted(conn,tmp_path):

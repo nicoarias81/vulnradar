@@ -281,8 +281,7 @@ def sync(full: bool = False, cve_list_path=None, db_path=None) -> dict:
         pull_delta = None
         pull_old = None
 
-    # init_db is idempotent and guarantees sync_state on databases created before Phase 2.
-    init_db(target_db)
+    # Schema is applied at process startup, not on this hot path.
     conn = get_db(target_db)
     try:
         old_head = get_state(conn, HEAD_KEY)
@@ -344,6 +343,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    init_db(args.db_path)
     sync(full=args.full, cve_list_path=args.cve_list_path, db_path=args.db_path)
     return 0
 
