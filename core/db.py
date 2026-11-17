@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import time
 from pathlib import Path
 
 import psycopg
@@ -228,55 +229,165 @@ def get_db(path: Path | str | None = None) -> PgConnection:
     return PgConnection(raw)
 
 
-def init_db(path: Path | str | None = None):
-    """Creates the schema. Idempotent: schema.sql only uses IF NOT EXISTS.
+# `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` takes AccessExclusiveLock even when
+# the column is already there, and a savepoint does not release that lock.
+# Steady-state migration must not emit those statements.
+_CREATE_TABLE = re.compile(
+    r"^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)",
+    re.IGNORECASE,
+)
+_CREATE_INDEX = re.compile(
+    r"^CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)",
+    re.IGNORECASE,
+)
+_ADD_COLUMN = re.compile(
+    r"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?([a-z_][a-z0-9_]*)\s+"
+    r"ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)",
+    re.IGNORECASE,
+)
+_LOCK_ERRORS = (psycopg.errors.LockNotAvailable, psycopg.errors.DeadlockDetected)
+_MIGRATION_ATTEMPTS = 5
+_CHECK_CONSTRAINTS = (
+    ("scores", "scores_finite_range", "hype BETWEEN 0 AND 10 AND reality BETWEEN 0 AND 10"),
+    (
+        "enrichments",
+        "enrichment_numeric_range",
+        "(epss IS NULL OR epss BETWEEN 0 AND 1) AND (tone_score IS NULL OR tone_score BETWEEN 0 AND 10) "
+        "AND poc_count >= 0 AND media_count >= 0",
+    ),
+    ("cves", "cvss_numeric_range", "cvss_score IS NULL OR cvss_score BETWEEN 0 AND 10"),
+)
 
-    Dashboard and worker start at once and `CREATE TABLE IF NOT EXISTS` is not atomic
-    with itself in Postgres: the second session hits `pg_type_typname_nsp_index`.
-    Both are serialized with a session advisory lock (released only if the process dies).
+
+def _index_exists(conn, name: str) -> bool:
+    row = conn.execute(
+        """
+        SELECT 1 FROM pg_indexes
+        WHERE schemaname = current_schema() AND indexname = ?
+        """,
+        (name,),
+    ).fetchone()
+    return row is not None
+
+
+def schema_statement_action(conn, statement: str) -> str:
+    """'skip' when the object already exists, otherwise 'apply'.
+
+    Called again immediately before each statement so a CREATE TABLE earlier
+    in the same migration can make the following ADD COLUMN a no-op.
     """
-    isolation = path if path is not None else DB_PATH
+    compact = " ".join(statement.split())
+    created = _CREATE_TABLE.match(compact)
+    if created:
+        return "skip" if has_table(conn, created.group(1)) else "apply"
+    index = _CREATE_INDEX.match(compact)
+    if index:
+        return "skip" if _index_exists(conn, index.group(1)) else "apply"
+    column = _ADD_COLUMN.match(compact)
+    if column and column.group(2) in table_columns(conn, column.group(1)):
+        return "skip"
+    return "apply"
+
+
+def _apply_schema_statements(conn, script: str) -> list[str]:
+    """Run schema.sql one committed statement at a time.
+
+    Per-statement commits release locks before the next table is touched.
+    Existing tables, indexes and columns are skipped so a restart does not
+    take AccessExclusiveLock on hot relations.
+    """
+    failures = []
+    for stmt in split_sql(script):
+        action = schema_statement_action(conn, stmt)
+        conn.rollback()
+        if action == "skip":
+            continue
+        try:
+            conn.execute(stmt)
+            conn.commit()
+        except _LOCK_ERRORS:
+            conn.rollback()
+            raise
+        except Exception as exc:
+            conn.rollback()
+            failures.append(
+                f"{type(exc).__name__}: {str(exc)[:120]} | {' '.join(stmt.split())[:100]}"
+            )
+    return failures
+
+
+def _ensure_check_constraints(conn) -> None:
+    for table, name, expression in _CHECK_CONSTRAINTS:
+        exists = conn.execute(
+            "SELECT 1 FROM pg_constraint WHERE conname=? AND connamespace=current_schema()::regnamespace",
+            (name,),
+        ).fetchone()
+        conn.rollback()
+        if exists:
+            continue
+        conn.execute(f"ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({expression}) NOT VALID")
+        conn.commit()
+
+
+def _init_db_once(isolation):
     lock_key = f"vulnradar.init_db.{schema_name(isolation)}"
     conn = get_db(isolation)
+    locked = False
     try:
-        # DDL needs ACCESS EXCLUSIVE: if the worker is in the middle of a large
-        # batch (enrich), waiting indefinitely would hang startup.
+        # DDL needs ACCESS EXCLUSIVE when it actually changes a table. Cap the
+        # wait so a dashboard query cannot pin startup, then retry outside.
         conn.execute("SET lock_timeout = '10s'")
-        # pg_trgm backs the schema's gin_trgm_ops indexes: without the extension the
-        # whole script aborts and the DB stays empty (so the tests and the startup
-        # warning failed). If the role cannot create it, it goes on and the real error shows.
+        conn.commit()
+        conn.execute("SELECT pg_advisory_lock(hashtext(?))", (lock_key,))
+        conn.commit()
+        locked = True
+        # pg_trgm backs the schema's gin_trgm_ops indexes. If the role cannot
+        # create the extension, continue and let the index statement report it.
         try:
             conn.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public")
             conn.commit()
+        except _LOCK_ERRORS:
+            conn.rollback()
+            raise
         except Exception:
             conn.rollback()
+        failures = _apply_schema_statements(conn, SCHEMA_PATH.read_text(encoding="utf-8"))
+        if failures:
+            raise RuntimeError("Schema incomplete: " + "; ".join(failures))
+        _ensure_check_constraints(conn)
+        return isolation
+    finally:
         try:
-            conn.execute("SELECT pg_advisory_lock(hashtext(?))", (lock_key,))
-            try:
-                fallidas = conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-                if fallidas:
-                    conn.rollback()
-                    raise RuntimeError('Schema incomplete: ' + '; '.join(fallidas))
-                for table, name, expression in (
-                    ('scores', 'scores_finite_range', 'hype BETWEEN 0 AND 10 AND reality BETWEEN 0 AND 10'),
-                    ('enrichments', 'enrichment_numeric_range',
-                     '(epss IS NULL OR epss BETWEEN 0 AND 1) AND (tone_score IS NULL OR tone_score BETWEEN 0 AND 10) AND poc_count >= 0 AND media_count >= 0'),
-                    ('cves', 'cvss_numeric_range', 'cvss_score IS NULL OR cvss_score BETWEEN 0 AND 10'),
-                ):
-                    exists = conn.execute('SELECT 1 FROM pg_constraint WHERE conname=? AND connamespace=current_schema()::regnamespace', (name,)).fetchone()
-                    if not exists:
-                        conn.execute(f'ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({expression}) NOT VALID')
-                conn.commit()
-            finally:
+            if locked:
                 conn.rollback()
                 conn.execute("SELECT pg_advisory_unlock(hashtext(?))", (lock_key,))
                 conn.commit()
-        except Exception as exc:
-            conn.rollback()
-            raise RuntimeError(f"Could not apply database schema: {exc}") from exc
-    finally:
+        except Exception:
+            pass
         conn.close()
-    return isolation
+
+
+def init_db(path: Path | str | None = None):
+    """Apply schema.sql once. Idempotent and safe to call again at startup.
+
+    Hot paths (worker cycles, dashboards, evidence backfill) must not call this.
+    Two starters are serialized with a session advisory lock. Lock timeouts and
+    deadlocks retry; each statement commits on its own.
+    """
+    isolation = path if path is not None else DB_PATH
+    delay = 2.0
+    for attempt in range(1, _MIGRATION_ATTEMPTS + 1):
+        try:
+            return _init_db_once(isolation)
+        except _LOCK_ERRORS as exc:
+            if attempt == _MIGRATION_ATTEMPTS:
+                raise RuntimeError(f"Could not apply database schema: {exc}") from exc
+            time.sleep(delay)
+            delay *= 2
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            raise RuntimeError(f"Could not apply database schema: {exc}") from exc
 
 
 def ensure_cve_stub(conn, cve_id: str) -> None:

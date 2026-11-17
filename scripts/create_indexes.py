@@ -1,7 +1,8 @@
 """Creates the search indexes with CONCURRENTLY (it does not block the worker).
 
-`init_db` cannot: it runs inside a transaction and with a lock_timeout, so
-in production the large indexes are created with this script once.
+`init_db` skips indexes that already exist and commits each statement, but it
+does not use CONCURRENTLY (that cannot run inside the migration session).
+Build the large search indexes with this script once.
 
     docker exec -i vulnradar-dashboard-1 python - < scripts/create_indexes.py
 """

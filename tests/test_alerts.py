@@ -42,6 +42,17 @@ class FakeSession:
 def db_file(tmp_path) -> Path:
     path = tmp_path / "humo.db"
     init_db(path)
+    # Existing delivery tests assume the channel is already enabled. A first
+    # enable records current matches and does not POST.
+    connection = get_db(path)
+    try:
+        from agents.sync_agent import set_state
+
+        set_state(connection, agent.CHANNEL_LIVE_PREFIX + "slack", "1")
+        set_state(connection, agent.CHANNEL_LIVE_PREFIX + "webhook", "1")
+        connection.commit()
+    finally:
+        connection.close()
     return path
 
 
@@ -323,6 +334,89 @@ def test_init_db_creates_alerts_sent(tmp_path):
 
     # Idempotent: initializing again breaks nothing.
     init_db(path)
+
+
+def test_first_enable_records_current_matches_without_posting(conn, db_file):
+    conn.execute("DELETE FROM sync_state WHERE key LIKE ?", (agent.CHANNEL_LIVE_PREFIX + "%",))
+    conn.commit()
+    _add_score(conn, OVERHYPED, hype=8.0, reality=3.0, category="Overhyped", tone=3.0)
+    session = FakeSession()
+
+    summary = agent.run(db_path=db_file, session=session, env=_no_env(), slack_url=SLACK_URL)
+
+    assert session.calls == []
+    assert summary["baselined"] == 1
+    assert summary["sent"] == 0
+    assert [row["rule"] for row in _sent_rows(conn)] == ["overhyped"]
+
+    _add_score(conn, EARNED, hype=7.0, reality=7.0, category="Earned the hype", tone=5.0)
+    follow = FakeSession()
+    follow_up = agent.run(db_path=db_file, session=follow, env=_no_env(), slack_url=SLACK_URL)
+
+    assert follow_up["sent"] == 1
+    assert follow_up["baselined"] == 0
+    assert len(follow.calls) == 1
+    assert EARNED in follow.calls[0]["json"]["text"]
+
+
+def test_baseline_flag_suppresses_delivery_on_a_live_channel(conn, db_file):
+    _add_score(conn, OVERHYPED, hype=8.0, reality=3.0, category="Overhyped", tone=3.0)
+    session = FakeSession()
+
+    summary = agent.run(db_path=db_file, session=session, env=_no_env(),
+                        slack_url=SLACK_URL, baseline=True)
+
+    assert session.calls == []
+    assert summary["baselined"] == 1
+    assert summary["sent"] == 0
+    assert len(_sent_rows(conn)) == 1
+
+
+def test_per_run_cap_defers_overflow_and_posts_one_summary(conn, db_file):
+    for index in range(4):
+        _add_score(conn, f"CVE-2026-11{index:02d}", hype=8.0, reality=3.0,
+                   category="Overhyped", tone=3.0)
+    session = FakeSession()
+
+    summary = agent.run(db_path=db_file, session=session, env=_no_env(),
+                        slack_url=SLACK_URL, max_sends=2)
+
+    assert summary["sent"] == 2
+    assert summary["deferred"] == 2
+    assert summary["summary_sent"] == 1
+    assert len(_sent_rows(conn)) == 2
+    assert len(session.calls) == 3
+    summary_text = session.calls[-1]["json"]["text"]
+    assert "deferred 2" in summary_text
+    assert "overhyped 2" in summary_text
+
+    rest = FakeSession()
+    follow = agent.run(db_path=db_file, session=rest, env=_no_env(),
+                       slack_url=SLACK_URL, max_sends=2)
+    assert follow["sent"] == 2
+    assert follow["deferred"] == 0
+    assert len(_sent_rows(conn)) == 4
+
+
+def test_watch_stays_on_unless_disabled(conn, db_file):
+    _add_score(conn, "CVE-2026-1200", hype=2.0, reality=2.0, category="Watch", tone=1.0)
+    _add_score(conn, OVERHYPED, hype=8.0, reality=3.0, category="Overhyped", tone=3.0)
+    enabled = FakeSession()
+
+    agent.run(db_path=db_file, session=enabled, env=_no_env(), slack_url=SLACK_URL)
+    assert {row["rule"] for row in _sent_rows(conn)} == {"watch", "overhyped"}
+
+    conn.execute("DELETE FROM alerts_sent")
+    conn.commit()
+    disabled = FakeSession()
+    summary = agent.run(
+        db_path=db_file, session=disabled, slack_url=SLACK_URL,
+        env={agent.WATCH_ENV: "0"},
+    )
+    assert summary["sent"] == 1
+    assert {row["rule"] for row in _sent_rows(conn)} == {"overhyped"}
+    assert agent.fired_rules({"category": "Watch", "in_kev": 0, "reality": 1, "tone_score": 1,
+                              "wild_confirmation": 0, "exploitation_state": "unknown"}, watch=False) == []
 
 
 def test_alerts_sent_requires_existing_cve(conn):

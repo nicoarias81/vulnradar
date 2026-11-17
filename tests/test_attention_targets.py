@@ -91,5 +91,10 @@ def test_probe_marca_inalcanzable_sin_gastar_timeouts(monkeypatch):
                         lambda: type("C", (), {"base_url": "http://10.255.255.1:4000",
                                                "api_key": None})())
 
-    assert agent.probe_llm(session=_Boom()) is False
-    assert agent.llm_available() is False
+    try:
+        assert agent.probe_llm(session=_Boom()) is False
+        assert agent.llm_available() is False
+    finally:
+        # probe_llm latches the process; later rerank tests share this interpreter.
+        agent._LLM_UNREACHABLE = False
+        agent.reset_llm_breaker()

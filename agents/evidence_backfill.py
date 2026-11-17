@@ -206,7 +206,7 @@ def _update(conn,task,progress,state,*,error=None,delay=0,reset=False):
         lease_until=CASE WHEN ?='running' THEN CURRENT_TIMESTAMP+INTERVAL '5 minutes' ELSE NULL END,
         attempts=CASE WHEN ? THEN 0 ELSE attempts END,
         next_attempt_at=CURRENT_TIMESTAMP+(? * INTERVAL '1 second'),
-        finished_at=CASE WHEN ? IN ('done','needs_review') THEN CURRENT_TIMESTAMP ELSE NULL END WHERE id=?''',
+        finished_at=CASE WHEN ? IN ('done','needs_review','no_source') THEN CURRENT_TIMESTAMP ELSE NULL END WHERE id=?''',
         (json.dumps(progress,default=str),state,error,state,reset,delay,state,task['id']))
 
 
@@ -252,7 +252,8 @@ def _process(conn,task,client,*,discover=True):
                 progress['discovery_retry_at']=(utcnow()+timedelta(seconds=max(exc.delay,60*2**progress['discovery_attempts']))).isoformat()
         _update(conn,task,progress,'running');conn.commit()
     if not progress['urls'] and progress['discovery_done']:
-        progress['errors'].append({'code':'no_primary_reference'})
+        if not any(err.get('code')=='no_primary_reference' for err in progress['errors']):
+            progress['errors'].append({'code':'no_primary_reference'})
     for _ in range(3):
         if progress['next_url']>=len(progress['urls']):break
         url=progress['urls'][progress['next_url']]
@@ -300,9 +301,78 @@ def _process(conn,task,client,*,discover=True):
     if not remaining and not progress['discovery_done']:
         delay=max(1,int((datetime.fromisoformat(progress['discovery_retry_at'])-utcnow()).total_seconds())+1)
         _update(conn,task,progress,'retry',error='discovery_pending',delay=delay);conn.commit();return
-    state='pending' if remaining else ('needs_review' if progress['candidates'] or progress['errors'] else 'done')
-    _update(conn,task,progress,state,reset=remaining)
+    if remaining:
+        _update(conn,task,progress,'pending',reset=True)
+    else:
+        state,error=_outcome(progress)
+        _update(conn,task,progress,state,error=error)
     conn.commit()
+
+
+def _outcome(progress):
+    """Terminal state after discovery and the document cursor are finished.
+
+    A CVE with no allowlisted reference and an empty HN sample is `no_source`.
+    That is terminal: there is nothing to review and the next batch must not
+    claim it. Candidates and every other error stay `needs_review`.
+    """
+    errors=progress.get('errors') or []
+    codes=[err.get('code') for err in errors if isinstance(err,dict)]
+    if progress.get('candidates') or any(code!='no_primary_reference' for code in codes):
+        return 'needs_review',None
+    if (progress.get('discovery_done') and not progress.get('urls') and not progress.get('accepted')
+            and not progress.get('inspected') and 'no_primary_reference' in codes):
+        return 'no_source','no_primary_reference'
+    return 'done',None
+
+
+_NO_SOURCE_WHERE = """
+    state='needs_review'
+    AND COALESCE(CASE WHEN (progress->>'candidates') ~ '^[0-9]+$' THEN (progress->>'candidates')::int ELSE 0 END, 0)=0
+    AND COALESCE(CASE WHEN (progress->>'accepted') ~ '^[0-9]+$' THEN (progress->>'accepted')::int ELSE 0 END, 0)=0
+    AND COALESCE(CASE WHEN (progress->>'inspected') ~ '^[0-9]+$' THEN (progress->>'inspected')::int ELSE 0 END, 0)=0
+    AND COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(progress->'urls')='array' THEN progress->'urls' ELSE '[]'::jsonb END),0)=0
+    AND NOT EXISTS (
+        SELECT 1 FROM jsonb_array_elements(
+            CASE WHEN jsonb_typeof(progress->'errors')='array' THEN progress->'errors' ELSE '[]'::jsonb END
+        ) err
+        WHERE COALESCE(err->>'code','') <> 'no_primary_reference'
+    )
+    AND (
+        error='no_primary_reference'
+        OR EXISTS (
+            SELECT 1 FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(progress->'errors')='array' THEN progress->'errors' ELSE '[]'::jsonb END
+            ) err
+            WHERE err->>'code'='no_primary_reference'
+        )
+    )
+"""
+
+
+def reclassify_no_source(conn, *, batch=5000):
+    """Move historical needs_review rows that only lack a primary source.
+
+    One-off for rows written before `no_source` existed. Idempotent.
+    """
+    total=0
+    while True:
+        rows=conn.execute(
+            f"""UPDATE primary_backfill_tasks SET state='no_source', error='no_primary_reference',
+                finished_at=COALESCE(finished_at, CURRENT_TIMESTAMP)
+                WHERE id IN (
+                    SELECT id FROM primary_backfill_tasks
+                    WHERE {_NO_SOURCE_WHERE}
+                    LIMIT ? FOR UPDATE SKIP LOCKED
+                )
+                RETURNING id""",
+            (batch,),
+        ).fetchall()
+        conn.commit()
+        total+=len(rows)
+        if len(rows)<batch:
+            break
+    return {'reclassified':total}
 
 
 def run_batch(conn,*,batch_size=20,today=None,client=None,discover=True,require_catalog=False):
@@ -372,6 +442,7 @@ def status(conn):
     windows=[dict(r) for r in conn.execute('''SELECT w.id,w.kind,w.from_date,w.until_date,w.state,
         count(t.id) AS cves,count(t.id) FILTER(WHERE t.state='done') AS processed,
         count(t.id) FILTER(WHERE t.state='needs_review') AS needs_review,
+        count(t.id) FILTER(WHERE t.state='no_source') AS no_source,
         count(t.id) FILTER(WHERE t.state IN ('pending','retry','running')) AS pending
         FROM primary_backfill_windows w LEFT JOIN primary_backfill_tasks t ON t.window_id=w.id
         WHERE w.extractor_version=? GROUP BY w.id ORDER BY w.until_date DESC,w.kind LIMIT 12''',(VERSION,)).fetchall()]

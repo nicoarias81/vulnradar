@@ -63,11 +63,24 @@ before recalculation. Then require `scripts/verify_reviewed_scoring.py --report
 /app/data/reviewed-source-coverage.json` to exit zero. A working formula and HTTP
 200 alone do not establish that the new evidence dimensions are populated.
 
-`init_db()` applies additive schema changes at startup. This release adds
-`scores.input_hash`, `poc_checks` and `soc_sessions` and ensures vendor/product
-columns exist. `pg_trgm` is installed in `public` for shared index visibility.
-The database role must be allowed to apply these changes; inspect startup logs
-and verify schema readiness before promoting a slot.
+`python -m core.db` (and the worker, once, at process start) applies additive
+schema changes. Dashboards and `evidence-backfill` do not run DDL: replaying
+`ALTER TABLE ... ADD COLUMN IF NOT EXISTS` takes `AccessExclusiveLock` even
+when the column exists and deadlocks with dashboard reads. Migration holds a
+Postgres advisory lock, sets `lock_timeout`, retries lock errors, commits each
+statement, and skips `ADD COLUMN` / `CREATE INDEX` / `CREATE TABLE` when the
+object already exists. `deploy/deploy.sh` runs that migration after the image
+build and before recreating the worker. It also writes `deploy/VERSION` on the
+server (commit SHA, UTC time, whether the image was rebuilt). `pg_trgm` is
+installed in `public` for shared index visibility. The database role must be
+allowed to apply these changes; inspect startup logs and verify schema
+readiness before promoting a slot.
+
+Alert delivery: the first time a channel is enabled, current matches are
+recorded in `alerts_sent` and not posted (`--baseline` does this on demand).
+Each later run posts at most `ALERT_MAX_PER_RUN` (default 25) and sends one
+summary for the overflow. `ALERT_WATCH_ENABLED=0` turns off the `watch` rule
+without changing thresholds. No webhook is configured by this repository.
 
 - Existing scores are recalculated once to populate versioned fingerprints.
   Subsequent passes only recalculate changed inputs in batches of 2,000.
@@ -120,7 +133,10 @@ connectivity, schema completeness, freshness or worker progress. Inspect
 The `evidence-backfill` service runs the resumable 30-day primary-report scan
 independently of the regular worker. It has no inbound port, a read-only image,
 a dedicated cache bind mount, and only the DB credential (no LLM/SOC secrets).
-After deploying code and additive schema, recreate **both** workers so the same
+`deploy/deploy.sh` force-recreates it together with the worker so a deploy does
+not leave the previous image running. On start it reclassifies
+`no_primary_reference` rows to `no_source`. It does not apply schema. After
+deploying code and additive schema, recreate **both** writers so the same
 scoring mutex protocol is used. Inspect cohort progress and review gaps with:
 
 ```bash

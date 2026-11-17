@@ -25,7 +25,11 @@ def test_run_cycle_runs_intel_between_enrich_and_score(monkeypatch):
     order = []
 
     monkeypatch.setattr(worker, "log_event", lambda *a, **k: None)
-    monkeypatch.setattr(worker, "init_db", lambda *a, **k: None)
+
+    def _no_schema(*_a, **_k):
+        raise AssertionError("run_cycle must not apply schema")
+
+    monkeypatch.setattr(worker, "init_db", _no_schema)
     monkeypatch.setattr(worker, "get_db", lambda *a, **k: _Conn())
 
     # do_sync imports `sync`, not `run`: patching the wrong name lets

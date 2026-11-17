@@ -106,7 +106,9 @@ def mirror(tmp_path) -> Path:
 
 @pytest.fixture
 def db_path(tmp_path) -> Path:
-    return tmp_path / "humo.db"
+    path = tmp_path / "humo.db"
+    init_db(path)
+    return path
 
 
 @pytest.fixture

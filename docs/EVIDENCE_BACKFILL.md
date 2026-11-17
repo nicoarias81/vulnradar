@@ -92,13 +92,29 @@ puede conservar el score anterior.
 
 ## Estados y cobertura
 
-Tareas: `pending`, `running`, `retry`, `done`, `needs_review`. Errores de búsqueda
-y documentos tienen reintentos acotados; 403/429/503 activan cooldown persistente
-por host. Se conservan códigos de error sanitizados.
+Tareas: `pending`, `running`, `retry`, `done`, `no_source`, `needs_review`.
+`no_source` es terminal: el CVE no tenía ninguna referencia en la lista de
+editoriales y la búsqueda en HN no devolvió un URL permitido. No hay nada que
+revisar y el siguiente lote no la vuelve a tomar. Candidatos, documentos
+inaccesibles y cualquier otro error siguen en `needs_review`.
+
+Las URLs se normalizan antes de deduplicar (se quita la barra final, salvo la
+raíz). La misma nota de Mandiant con y sin `/` no se cuenta dos veces.
+
+Errores de búsqueda y documentos tienen reintentos acotados; 403/429/503 activan
+cooldown persistente por host. Se conservan códigos de error sanitizados.
+
+Filas antiguas en `needs_review` con error `no_primary_reference` se reclasifican
+una vez al arrancar el servicio, o a mano:
+
+```bash
+python scripts/run_evidence_backfill.py --reclassify-no-source
+```
 
 Cuando no quedan tareas pendientes/en ejecución/reintento, la ventana termina
 `complete` si no se detectaron brechas pendientes, o `partial` si hay documentos
 ambiguos, referencias no soportadas, fuentes inaccesibles o revisiones necesarias.
+`no_source` no deja la ventana en `partial`.
 Ambos estados permiten pasar a la ventana anterior; los candidatos siguen
 almacenados. Una tarea puede tener un hecho aceptado y otros pasajes pendientes.
 

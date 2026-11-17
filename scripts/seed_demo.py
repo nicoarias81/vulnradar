@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.db import get_db, init_db
+from core.db import get_db
 from core.normalizer import build_signals
 from core.scoring import score_cve
 
@@ -219,7 +219,6 @@ def _published(item: dict) -> str:
 
 
 def seed(db_path=None) -> int:
-    init_db(db_path)
     conn = get_db(db_path)
     n = 0
     try:
@@ -286,5 +285,8 @@ def seed(db_path=None) -> int:
 
 
 if __name__ == "__main__":
+    from core.db import init_db
+
     print(f"Seed demo ({len(DEMOS)} CVEs)")
+    init_db()
     seed()
