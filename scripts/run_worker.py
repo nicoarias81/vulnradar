@@ -54,14 +54,22 @@ def log_event(agent: str, event_type: str, details: str, status: str = "SUCCESS"
     print(f"[{_now()}] {agent} {event_type} {status} {details}", flush=True)
 
 
+def _safe_log(agent: str, event_type: str, details: str, status: str = "SUCCESS") -> None:
+    """Logging must not take down the process when the database is briefly down."""
+    try:
+        log_event(agent, event_type, details, status)
+    except Exception as exc:
+        print(f"[{_now()}] {agent} {event_type} {status} (log failed: {exc}) {details}", flush=True)
+
+
 def _step(agent: str, event_type: str, fn):
-    log_event(agent, event_type, "start", "RUNNING")
+    _safe_log(agent, event_type, "start", "RUNNING")
     try:
         result = fn()
-        log_event(agent, event_type, str(result)[:1500], "PARTIAL" if _has_errors(result) else "SUCCESS")
+        _safe_log(agent, event_type, str(result)[:1500], "PARTIAL" if _has_errors(result) else "SUCCESS")
         return result
     except Exception as exc:
-        log_event(agent, event_type, f"{exc}\n{traceback.format_exc()[-800:]}", "ERROR")
+        _safe_log(agent, event_type, f"{exc}\n{traceback.format_exc()[-800:]}", "ERROR")
         print(traceback.format_exc(), flush=True)
         return None
 
@@ -74,8 +82,11 @@ def _has_errors(result):
 
 
 def run_cycle() -> dict:
-    """A full pass. Each step logs; one failure does not cancel the next ones."""
-    init_db()
+    """A full pass. Each step logs; one failure does not cancel the next ones.
+
+    Schema migration is not done here. Replaying schema.sql takes
+    AccessExclusiveLock on hot tables and deadlocks with dashboard reads.
+    """
     summary = {}
 
     def do_sync():
@@ -117,16 +128,22 @@ def run_cycle() -> dict:
 
         return alert()
 
-    summary["sync"] = _step("sync", "SYNC", do_sync)
-    summary["enrich"] = _step("enrich", "ENRICH", do_enrich)
-    summary["intel"] = _step("intel", "INTEL", do_intel)
-    summary["score"] = _step("score", "SCORE", do_score)
-    summary["alert"] = _step("alert", "ALERT", do_alert)
-    failed = [name for name, value in summary.items() if value is None or _has_errors(value)]
-    if failed:
-        log_event("worker", "CYCLE", "failed: " + ",".join(failed), "ERROR")
-    else:
-        log_event("worker", "CYCLE", "ciclo completo", "SUCCESS")
+    try:
+        summary["sync"] = _step("sync", "SYNC", do_sync)
+        summary["enrich"] = _step("enrich", "ENRICH", do_enrich)
+        summary["intel"] = _step("intel", "INTEL", do_intel)
+        summary["score"] = _step("score", "SCORE", do_score)
+        summary["alert"] = _step("alert", "ALERT", do_alert)
+        failed = [name for name, value in summary.items() if value is None or _has_errors(value)]
+        if failed:
+            _safe_log("worker", "CYCLE", "failed: " + ",".join(failed), "ERROR")
+        else:
+            _safe_log("worker", "CYCLE", "ciclo completo", "SUCCESS")
+    except Exception as exc:
+        # A transient database error at the cycle boundary used to kill the
+        # process (init_db sat outside the per-step handler). Stay up and retry.
+        _safe_log("worker", "CYCLE", f"{exc}\n{traceback.format_exc()[-800:]}", "ERROR")
+        print(traceback.format_exc(), flush=True)
     return summary
 
 
@@ -139,12 +156,30 @@ def interval_seconds() -> int:
     return max(60, int(minutes * 60))
 
 
-def loop() -> int:
-    init_db()
-    wait = interval_seconds()
-    log_event("worker", "START", f"intervalo {wait}s", "INFO")
+def _migrate_at_startup() -> None:
+    """Schema once per process. Lock errors retry inside init_db; other
+    outages wait here so a blip does not exit the container."""
+    delay = 15
     while True:
-        run_cycle()
+        try:
+            init_db()
+            return
+        except Exception as exc:
+            print(f"[{_now()}] schema migration failed: {exc}", flush=True)
+            print(traceback.format_exc(), flush=True)
+            time.sleep(delay)
+            delay = min(delay * 2, 120)
+
+
+def loop() -> int:
+    _migrate_at_startup()
+    wait = interval_seconds()
+    _safe_log("worker", "START", f"intervalo {wait}s", "INFO")
+    while True:
+        try:
+            run_cycle()
+        except Exception:
+            print(traceback.format_exc(), flush=True)
         print(f"[{_now()}] sleep {wait}s", flush=True)
         time.sleep(wait)
 
@@ -154,6 +189,7 @@ def main(argv=None) -> int:
     parser.add_argument("--once", action="store_true", help="Un ciclo y sale (tests / debug)")
     args = parser.parse_args(argv)
     if args.once:
+        init_db()
         run_cycle()
         return 0
     return loop()

@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS enrichments (
 );
 
 -- Additive upgrades for existing installations.
+-- Applied only from startup migration (core.db.init_db). Each statement commits
+-- on its own, and ADD COLUMN is skipped when the column already exists:
+-- Postgres takes AccessExclusiveLock for ADD COLUMN IF NOT EXISTS even then.
 ALTER TABLE cves ADD COLUMN IF NOT EXISTS vendor TEXT;
 ALTER TABLE cves ADD COLUMN IF NOT EXISTS product TEXT;
 ALTER TABLE cves ADD COLUMN IF NOT EXISTS record_state TEXT DEFAULT 'PUBLISHED';

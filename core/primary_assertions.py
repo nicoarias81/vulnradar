@@ -27,7 +27,12 @@ def primary_url(url, sources=None):
         pairs=[(k,v) for k,v in parse_qsl(p.query,keep_blank_values=True) if not k.lower().startswith('utm_') and k.lower() not in ('fbclid','gclid')]
         if any(re.search(r'token|api.?key|auth|password',k,re.I) for k,v in pairs):
             return None
-        normalized=urlunsplit(('https',p.hostname,p.path or '/',urlencode(pairs),''))
+        path=p.path or '/'
+        # The same article with and without a trailing slash must dedupe.
+        # Root "/" stays so a publisher prefix that ends in "/" still matches.
+        if len(path)>1:
+            path=path.rstrip('/')
+        normalized=urlunsplit(('https',p.hostname,path,urlencode(pairs),''))
     except (ValueError,TypeError):
         return None
     sources=sources if sources is not None else json.loads(REGISTRY.read_text(encoding='utf-8'))['sources']

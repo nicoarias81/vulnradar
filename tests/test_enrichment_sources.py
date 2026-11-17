@@ -445,8 +445,10 @@ def test_rss_only_does_not_touch_the_network(tmp_path, monkeypatch):
 
 
 def test_run_with_everything_skipped_returns_zeros(tmp_path):
+    db_path = tmp_path / "humo.db"
+    init_db(db_path)
     summary = agent.run(skip_kev=True, skip_epss=True, skip_rss=True, skip_github=True,
-                        skip_llm=True, db_path=tmp_path / "humo.db")
+                        skip_llm=True, db_path=db_path)
 
     # By key and not by exact dict: every new source returning its own
     # counter broke this test even though nothing was wrong.

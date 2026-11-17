@@ -72,6 +72,15 @@ else
 fi
 ssh_srv "find $REMOTE/deploy $REMOTE/scripts -type f \( -name '*.sh' -o -name '*.yml' -o -name '*.py' \) -print0 | xargs -0 -r sed -i '$CRLF' && echo extract+crlf: ok"
 
+step "record deployed revision"
+# The server tree is not a git checkout. deploy/VERSION is the SHA this
+# deploy synced (and whether the image was rebuilt). dockerignore excludes deploy/.
+REV="$(git rev-parse HEAD)"
+if [ "$FROM_WORKTREE" -eq 1 ]; then
+  REV="${REV}-worktree"
+fi
+ssh_srv "printf '%s\n' '$REV' '$(date -u +%Y-%m-%dT%H:%M:%SZ)' 'image_rebuilt=$BUILD' > $REMOTE/deploy/VERSION && echo deployed: && cat $REMOTE/deploy/VERSION"
+
 step "bootstrap (dirs + env.prod if missing)"
 ssh_srv "bash $REMOTE/deploy/bootstrap-server.sh"
 
@@ -96,11 +105,17 @@ step "blue-green (candidate in parallel, traffic untouched until it responds)"
 # the site keeps serving from the previous slot.
 if [ "$BUILD" -eq 1 ]; then
   ssh_srv "cd $REMOTE && docker compose -f deploy/docker-compose.server.yml --env-file deploy/.env.prod build 2>&1 | tail -8"
+  # Schema once, from the image just built, before the long-running writers
+  # start. Dashboards and evidence-backfill do not run DDL.
+  step "schema migration"
+  ssh_srv "cd $REMOTE && docker compose -f deploy/docker-compose.server.yml --env-file deploy/.env.prod run --rm --no-deps -T worker python -m core.db"
 fi
 # The worker shares the image with the slots but does not go through blue-green:
 # recreating it before the build left it running the previous code and
 # overwriting the new scores on every cycle. It always goes after the build.
-ssh_srv "cd $REMOTE && docker compose -f deploy/docker-compose.server.yml --env-file deploy/.env.prod up -d --no-deps --force-recreate worker 2>&1 | tail -6"
+# evidence-backfill pins whatever image it was created with; without
+# --force-recreate a deploy leaves the Nov 6 container on the old code.
+ssh_srv "cd $REMOTE && docker compose -f deploy/docker-compose.server.yml --env-file deploy/.env.prod up -d --no-deps --force-recreate worker evidence-backfill 2>&1 | tail -12"
 ssh_srv "cd $REMOTE && COMPOSE_FILE=deploy/docker-compose.server.yml ENV_FILE=deploy/.env.prod PROXY_PORT=8501 SLOT_A_PORT=8511 SLOT_B_PORT=8512 STATE_FILE=$REMOTE/.ab-active bash scripts/ab.sh deploy"
 
 step "cloudflare (ingress + public DNS)"

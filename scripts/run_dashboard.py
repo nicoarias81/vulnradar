@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.db import get_db, init_db
+from core.db import get_db, has_table
 from scripts.seed_demo import seed
 
 
@@ -21,7 +21,19 @@ def _score_count() -> int:
 
 
 def main() -> int:
-    init_db()
+    # Dashboards never run DDL. The worker (or `python -m core.db`) applies
+    # schema.sql once; replaying it here deadlocks with score queries.
+    conn = get_db()
+    try:
+        ready = has_table(conn, "cves") and has_table(conn, "scores")
+    finally:
+        conn.close()
+    if not ready:
+        print(
+            "Database schema is not installed. Apply it once with: python -m core.db",
+            file=sys.stderr,
+        )
+        return 1
     if os.getenv("SEED_DEMO", "1") != "0":
         print("Loading / updating demo CVEs...")
         seed()

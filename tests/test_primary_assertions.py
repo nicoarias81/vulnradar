@@ -23,6 +23,19 @@ def test_canonical_url_drops_only_tracking_and_fragment():
     assert result[0]=='https://unit42.paloaltonetworks.com/report?cve=10001'
 
 
+def test_trailing_slash_does_not_change_the_canonical_url():
+    bare='https://www.mandiant.com/resources/blog/uat-example'
+    assert primary_url(bare+'/')[0]==primary_url(bare)[0]==bare
+
+
+def test_identified_actor_who_exploited_is_not_a_first_party_observation():
+    """Owner decision: the witness verbs stay observed/confirmed/detected/demonstrated/successfully exploited."""
+    text='Cisco Talos has identified UAT-11473, a threat actor who exploited CVE-2026-20127 in attacks.'
+    facts,candidates=extract_assertions('CVE-2026-20127', text)
+    assert not facts
+    assert candidates[0]['reason']=='original_observation_not_established'
+
+
 @pytest.mark.parametrize('statement',[
     f'We have not observed exploitation of {CVE} in attacks.',
     f'We observed scanning attempts against {CVE} in the wild.',

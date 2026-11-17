@@ -53,3 +53,21 @@ def test_run_cycle_continues_when_a_step_fails(db, monkeypatch):
     assert ("sync", "ERROR") in statuses
     assert ("enrich", "SUCCESS") in statuses
     assert ("worker", "ERROR") in statuses
+
+
+def test_run_cycle_survives_a_dead_event_log(db, monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr("scripts.run_worker.log_event", boom)
+    monkeypatch.setattr("agents.sync_agent.sync", boom)
+    monkeypatch.setattr("agents.enrichment_agent.run", lambda **kw: {"kev": 1})
+    monkeypatch.setattr("agents.intel_agent.run_daily", lambda *a, **kw: {"skipped": True})
+    monkeypatch.setattr("agents.scoring_agent.run", lambda **kw: {"recalculated": 0})
+    monkeypatch.setattr("agents.alert_agent.run", lambda **kw: {"sent": 0})
+
+    summary = run_cycle()
+
+    assert summary["sync"] is None
+    assert summary["enrich"] == {"kev": 1}
+    assert summary["alert"] == {"sent": 0}

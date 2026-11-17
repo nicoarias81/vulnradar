@@ -196,10 +196,7 @@ def score_cves(conn, cve_ids) -> int:
 
 
 def run(db_path=None):
-    from core.db import init_db
-
-    path = init_db(db_path)
-    conn = get_db(path)
+    conn = get_db(db_path)
     try:
         from agents.reviewed_reports import sync_reviewed_reports
         reviewed = run_source(conn, 'reviewed-public-report', lambda: sync_reviewed_reports(conn))
@@ -213,4 +210,7 @@ def run(db_path=None):
 
 
 if __name__ == "__main__":
+    from core.db import init_db
+
+    init_db()
     run()

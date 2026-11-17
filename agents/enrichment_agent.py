@@ -1172,8 +1172,7 @@ def run(*, skip_kev=False, skip_epss=False, skip_rss=False, skip_github=False,
         completer=None) -> dict:
     """Runs the six signals in order and returns a summary of counts."""
     sources = load_sources_config(sources_path)
-    path = init_db(db_path)  # idempotent: creates media_mentions when missing
-    conn = get_db(path)
+    conn = get_db(db_path)
     reset_llm_breaker()  # el presupuesto de fallos es por ciclo
     skip_llm = skip_llm or os.getenv('LLM_PROVIDER', '').lower() == 'none'
     # Con un completer inyectado (tests) no se toca la red.
@@ -1241,6 +1240,7 @@ def main(argv=None) -> int:
     if args.llm_smoke:
         return _llm_smoke()
 
+    init_db(args.db_path)
     summary = run(
         skip_kev=args.skip_kev or args.rss_only,
         skip_epss=args.skip_epss or args.rss_only,
