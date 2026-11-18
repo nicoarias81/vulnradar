@@ -313,19 +313,42 @@ def test_llm_one_batch_per_ten_headlines(conn, monkeypatch):
     calls = []
     monkeypatch.setattr("core.llm.complete", _fake_llm("[]", calls))
 
-    assert load_tone(conn, limit=12, batch_size=10) == 12
+    # "[]" answers none of them: all 12 wait in the retry queue, none gets a tone yet.
+    assert load_tone(conn, limit=12, batch_size=10) == 0
 
     assert len(calls) == 2  # 10 + 2, not one call per CVE
+    queued = conn.execute(
+        "SELECT count(*) AS n FROM llm_retry_queue WHERE task_kind='tone' AND last_error_kind='missing_item'"
+    ).fetchone()["n"]
+    assert queued == 12
 
 
-def test_llm_broken_json_falls_back_to_the_heuristic(conn, monkeypatch):
+def test_llm_broken_json_is_requeued_not_heuristic(conn, monkeypatch):
     upsert_media_mentions(conn, [
         {"cve_id": CVE_1, "url": "https://example.com/log4shell",
          "title": "Log4Shell apocalypse!!!", "source": "Example", "published": "2026-01-05"},
     ])
     monkeypatch.setattr("core.llm.complete", _fake_llm("Sorry, I cannot help with that."))
 
+    assert load_tone(conn) == 0
+    row = _enrichment_row(conn)
+    assert row is None or row["tone_score"] is None
+    queued = conn.execute("SELECT attempts, last_error_kind FROM llm_retry_queue WHERE item_key=?",
+                          (CVE_1,)).fetchone()
+    assert queued["attempts"] == 1 and queued["last_error_kind"] == "invalid_json"
+
+
+def test_llm_broken_json_falls_back_to_the_heuristic(conn, monkeypatch):
+    """On its last allowed attempt the CVE gets the heuristic and leaves the queue."""
+    upsert_media_mentions(conn, [
+        {"cve_id": CVE_1, "url": "https://example.com/log4shell",
+         "title": "Log4Shell apocalypse!!!", "source": "Example", "published": "2026-01-05"},
+    ])
+    monkeypatch.setenv("LLM_RETRY_MAX_ATTEMPTS", "1")
+    monkeypatch.setattr("core.llm.complete", _fake_llm("Sorry, I cannot help with that."))
+
     assert load_tone(conn) == 1
+    assert conn.execute("SELECT count(*) AS n FROM llm_retry_queue").fetchone()["n"] == 0
 
     row = _enrichment_row(conn)
     assert row["branding"] == 1

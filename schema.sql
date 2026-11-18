@@ -114,6 +114,23 @@ CREATE TABLE IF NOT EXISTS reranked_urls (
 );
 ALTER TABLE reranked_urls ADD COLUMN IF NOT EXISTS extractor_version TEXT;
 
+-- LLM work that failed (429, timeout, empty or cut reply) and waits for a retry
+-- with backoff. See core/llm_queue.py. task_kind: 'tone' (item_key = cve_id) or
+-- 'rerank' (item_key = entry URL, payload = the feed entry).
+CREATE TABLE IF NOT EXISTS llm_retry_queue (
+    task_kind TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_error_kind TEXT,
+    last_error TEXT,
+    payload JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (task_kind, item_key)
+);
+CREATE INDEX IF NOT EXISTS idx_llm_retry_due ON llm_retry_queue(task_kind, next_attempt_at);
+
 -- PoC repos with their metrics: the CVE detail page shows them expandable.
 CREATE TABLE IF NOT EXISTS pocs (
     cve_id TEXT NOT NULL,

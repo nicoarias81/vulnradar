@@ -13,7 +13,11 @@ Pytest does not hit the network: tests mock HTTP. Live smoke:
 from __future__ import annotations
 
 import os
+import threading
+from collections import Counter
 from dataclasses import dataclass
+from email.utils import parsedate_to_datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
@@ -82,6 +86,94 @@ PROVIDERS = {
 
 class LlmConfigError(ValueError):
     """Provider, model or key badly configured."""
+
+
+class LlmCallError(LlmConfigError):
+    """A call that reached (or tried to reach) the model and failed.
+
+    `kind` drives the retry queue and the metrics:
+    rate_limit | timeout | connection | slot_wait | http_5xx | http |
+    empty | length (output cut by max_tokens).
+    `retry_after` is the server's Retry-After in seconds, when it sent one.
+    Subclass of LlmConfigError so existing `except LlmConfigError` keeps working.
+    """
+
+    def __init__(self, message: str, *, kind: str, retry_after: Optional[float] = None,
+                 status: Optional[int] = None):
+        super().__init__(message)
+        self.kind = kind
+        self.retry_after = retry_after
+        self.status = status
+
+
+# Process counters, read by the enrich summary (`stats_snapshot`).
+_STATS: Counter = Counter()
+_STATS_LOCK = threading.Lock()
+
+
+def _count(key: str, n: int = 1) -> None:
+    with _STATS_LOCK:
+        _STATS[key] += n
+
+
+def stats_snapshot() -> dict:
+    with _STATS_LOCK:
+        return dict(_STATS)
+
+
+def reset_stats() -> None:
+    with _STATS_LOCK:
+        _STATS.clear()
+
+
+def error_kind(exc: BaseException) -> str:
+    """Retry-queue category of any exception a completer can raise."""
+    kind = getattr(exc, "kind", None)
+    if isinstance(kind, str) and kind:
+        return kind
+    if isinstance(exc, (requests.Timeout, TimeoutError)):
+        return "timeout"
+    if isinstance(exc, requests.ConnectionError):
+        return "connection"
+    if isinstance(exc, ValueError):  # json.JSONDecodeError and friends
+        return "invalid_json"
+    return "other"
+
+
+def parse_retry_after(value: Any, now: Optional[datetime] = None) -> Optional[float]:
+    """Retry-After as seconds: delta-seconds or an HTTP date. None when unusable."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+        return seconds if seconds >= 0 else None
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    delta = (when - (now or datetime.now(timezone.utc))).total_seconds()
+    return max(0.0, delta)
+
+
+def _thinking_disabled(cfg: "LlmConfig") -> bool:
+    """Qwen3 on NaN thinks by default. Measured on 18-nov-2026 from the worker
+    (qwen3.8-flash, tone prompt of 10 headlines, max_tokens 800): 800/800
+    reasoning_tokens, content "", finish_reason "length"; with 4000 it still
+    spent all 4000 on reasoning (61 s). With enable_thinking=false: 527 tokens,
+    finish_reason "stop", 5 s. On by default only for the LiteLLM proxy:
+    the real OpenAI API rejects unknown body fields.
+    """
+    raw = (os.environ.get("LLM_DISABLE_THINKING") or "").strip().lower()
+    if raw:
+        return raw in ("1", "true", "yes", "on")
+    return cfg.provider == "litellm"
 
 
 @dataclass(frozen=True)
@@ -186,8 +278,9 @@ def complete_messages(
         headers["Authorization"] = f"Bearer {cfg.api_key}"
 
     # Bounded output: an unbounded generation is what makes the gateway hit the
-    # read timeout on long rerank/tone prompts.
-    max_tokens = int(os.environ.get("LLM_MAX_TOKENS") or 800)
+    # read timeout on long rerank/tone prompts. A tone batch of 10 headlines
+    # needs ~550 tokens without thinking; 1200 leaves room for long brand names.
+    max_tokens = int(os.environ.get("LLM_MAX_TOKENS") or 1200)
 
     if cfg.style == "responses":
         url = f"{cfg.base_url}/responses"
@@ -200,21 +293,77 @@ def complete_messages(
     elif cfg.style == "chat":
         url = f"{cfg.base_url}/chat/completions"
         payload = {"model": cfg.model, "messages": messages, "max_tokens": max_tokens}
+        if _thinking_disabled(cfg):
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
     else:
         raise LlmConfigError(f"LLM_API_STYLE no soportado: {cfg.style!r} (responses|chat)")
 
-    response = http.post(url, json=payload, headers=headers, timeout=_timeout(cfg))
+    from core import llm_limiter
+
+    _count("calls")
     try:
-        response.raise_for_status()
-    except requests.HTTPError as exc:
-        body = (response.text or "")[:500]
-        raise LlmConfigError(f"LLM HTTP {response.status_code}: {body}") from exc
+        with llm_limiter.slot():
+            response = http.post(url, json=payload, headers=headers, timeout=_timeout(cfg))
+            text = _read_response(response, cfg.style)
+    except llm_limiter.SlotTimeout as exc:
+        raise _failed(LlmCallError(str(exc), kind="slot_wait")) from exc
+    except requests.Timeout as exc:
+        raise _failed(LlmCallError(f"LLM timeout: {exc}", kind="timeout")) from exc
+    except requests.ConnectionError as exc:
+        raise _failed(LlmCallError(f"LLM connection error: {exc}", kind="connection")) from exc
+    except LlmCallError as exc:
+        raise _failed(exc)
+    _count("ok")
+    return text
+
+
+def _failed(exc: LlmCallError) -> LlmCallError:
+    _count("fail." + exc.kind)
+    return exc
+
+
+def _read_response(response, style: str) -> str:
+    status = int(getattr(response, "status_code", 200) or 200)
+    if status >= 400:
+        body = (getattr(response, "text", "") or "")[:500]
+        lowered = body.lower()
+        headers = getattr(response, "headers", None) or {}
+        retry_after = parse_retry_after(headers.get("retry-after") or headers.get("Retry-After"))
+        if status == 429 or "rate limit" in lowered or "concurrency limit" in lowered:
+            kind = "rate_limit"
+        elif status >= 500:
+            kind = "http_5xx"
+        else:
+            kind = "http"
+        raise LlmCallError(f"LLM HTTP {status}: {body}", kind=kind,
+                           retry_after=retry_after, status=status)
 
     data = response.json()
-    text = _extract_text(data, cfg.style)
+    text = _extract_text(data, style)
+    finish = _finish_reason(data, style)
+    if finish == "length":
+        usage = data.get("usage") or {}
+        reasoning = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+        raise LlmCallError(
+            "The LLM output was cut by max_tokens (finish_reason=length, "
+            f"content_chars={len(text)}, reasoning_tokens={reasoning}).",
+            kind="length",
+        )
     if not text:
-        raise LlmConfigError("The LLM returned an empty response.")
+        raise LlmCallError("The LLM returned an empty response.", kind="empty")
     return text
+
+
+def _finish_reason(data: Mapping[str, Any], style: str) -> Optional[str]:
+    if style == "responses":
+        if data.get("status") == "incomplete":
+            reason = (data.get("incomplete_details") or {}).get("reason")
+            return "length" if reason == "max_output_tokens" else reason
+        return None
+    choices = data.get("choices") or []
+    if choices and isinstance(choices[0], Mapping):
+        return choices[0].get("finish_reason")
+    return None
 
 
 def _extract_text(data: Mapping[str, Any], style: str) -> str:
