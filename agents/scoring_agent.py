@@ -56,6 +56,9 @@ INPUT_HASH_SQL = f"""md5(jsonb_build_array(
     COALESCE(evidence_features.trusted_exploitation,false)
 )::text)"""
 
+# LEFT JOIN enrichments: a PUBLISHED CVE with no signal yet (no enrichments row,
+# e.g. published after the day's EPSS file) is scored right away as Unknown and
+# rescored when a signal lands, instead of staying out of the dashboard.
 SELECT_ENRICHED = f"""
     SELECT c.cve_id, c.cvss_score, c.cvss_vector, c.cvss_source,
            e.in_kev,
@@ -74,7 +77,7 @@ SELECT_ENRICHED = f"""
            s.category AS previous_category, s.cve_id AS previous_id,
            s.algorithm_version AS previous_algorithm_version
     FROM cves c
-    JOIN enrichments e ON e.cve_id=c.cve_id
+    LEFT JOIN enrichments e ON e.cve_id=c.cve_id
     LEFT JOIN scores s ON s.cve_id=c.cve_id
     LEFT JOIN (
         SELECT cve_id, count(DISTINCT COALESCE(story_key,url)) AS media_count
