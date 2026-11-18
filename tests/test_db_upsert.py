@@ -192,11 +192,13 @@ def test_load_score_history_returns_series_old_to_new(conn):
     assert serie[0]["date"][:4].isdigit()  # date+time, not just the day
 
 
-def test_scoring_ignores_cves_without_enrichment(conn):
+def test_scoring_covers_cves_without_enrichment(conn):
+    """A synced CVE with no signal yet is scored as Unknown, not left out of the dashboard."""
     _insert_cve(conn, "CVE-2026-1111")
 
-    assert score_all(conn) == 0
-    assert _count(conn, "scores", "CVE-2026-1111") == 0
+    assert score_all(conn) == 1
+    assert _count(conn, "scores", "CVE-2026-1111") == 1
+    assert _count(conn, "enrichments", "CVE-2026-1111") == 0
 
 
 def test_scoring_ignores_stubs_without_sync_data(conn):
