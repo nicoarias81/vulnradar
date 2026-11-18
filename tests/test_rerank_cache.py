@@ -113,9 +113,16 @@ def test_failed_batch_is_not_marked_and_is_retried(conn, session):
 
     assert conn.execute("SELECT count(*) c FROM reranked_urls").fetchone()["c"] == 0
 
+    # The failed entries wait out their backoff: the next cycle does not resend them.
+    waiting = _Counter()
+    _rerank(conn, session, waiting)
+    assert waiting.calls == 0, "una entrada en backoff no se reenvia en el ciclo siguiente"
+
+    conn.execute("UPDATE llm_retry_queue SET next_attempt_at = CURRENT_TIMESTAMP - INTERVAL '1 second'")
     retry = _Counter()
     _rerank(conn, session, retry)
     assert retry.calls > 0, "una entrada sin veredicto no puede quedar como procesada"
+    assert conn.execute("SELECT count(*) c FROM llm_retry_queue").fetchone()["c"] == 0
 
 
 def test_get_db_leaves_no_open_transaction(db_file):
