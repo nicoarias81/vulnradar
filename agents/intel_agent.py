@@ -32,7 +32,7 @@ import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from core.db import get_db, init_db  # noqa: E402
+from core.db import ensure_cve_stub, ensure_cve_stubs, get_db, init_db  # noqa: E402
 from core.evidence import observe, run_source, source_poc_count
 
 EXPLOITDB_URL = "https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv"
@@ -105,10 +105,7 @@ def sync_exploitdb(conn, *, csv_text=None, session=None, url=EXPLOITDB_URL,
     # Deterministic order: two processes inserting the same set in a different
     # order block each other and Postgres aborts with a deadlock.
     pares = sorted(with_ids.items())
-    conn.executemany(
-        "INSERT INTO cves (cve_id) VALUES (?) ON CONFLICT (cve_id) DO NOTHING",
-        [(cve,) for cve, _ in pares],
-    )
+    ensure_cve_stubs(conn, [cve for cve, _ in pares])
     records = {str(r['id']):r for r in csv.DictReader(io.StringIO(csv_text)) if r.get('id')}
     for cve, count in pares:
         source_poc_count(conn, cve, count, 'exploitdb')
@@ -177,7 +174,7 @@ def sync_sightings(conn, *, days=7, date_from=None, max_pages=400, session=None,
                     author = sighting.get('author') or {}
                     author_id = author.get('uuid') if isinstance(author, dict) else str(author)
                     trusted = bool(author_id and author_id in trusted_authors)
-                    conn.execute("INSERT INTO cves(cve_id) VALUES (?) ON CONFLICT(cve_id) DO NOTHING", (cve,))
+                    ensure_cve_stub(conn, cve)
                     observe(conn, cve, 'circl', 'exploited', sighting.get('uuid') or str(sighting),
                             url=sighting.get('source'), event_date=sighting.get('creation_timestamp'),
                             trusted=trusted, payload=sighting)
@@ -189,10 +186,7 @@ def sync_sightings(conn, *, days=7, date_from=None, max_pages=400, session=None,
 
     if explotados:
         ordenados = sorted(explotados)
-        conn.executemany(
-            "INSERT INTO cves (cve_id) VALUES (?) ON CONFLICT (cve_id) DO NOTHING",
-            [(cve,) for cve in ordenados],
-        )
+        ensure_cve_stubs(conn, ordenados)
         conn.executemany(WILD_SQL, [(cve,) for cve in ordenados])
 
     return {"date_from": date_from, "sightings": vistos, "paginas": paginas,
