@@ -24,6 +24,7 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote_plus, urlsplit, urlunsplit, parse_qsl, urlencode
@@ -35,6 +36,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from core import llm as llm_client
+from core import llm_queue
 from core.db import REPO_ROOT, ensure_cve_stub, get_db, init_db
 from core.evidence import observe, record_run, run_source, source_poc_count
 
@@ -479,6 +481,11 @@ RERANK_MAX_ENTRIES = 40
 # desperdicio: 15 feeds x 2 timeouts.
 _LLM_FAILURES = 0
 _LLM_UNREACHABLE = False
+# Per-run counters of the retry queue (tone.* / rerank.*), reset by run().
+_LLM_METRICS: Counter = Counter()
+# Failures that say the gateway is saturated or gone: they open the breaker.
+# An empty or unparseable reply is the model's fault, not the gateway's.
+TRANSPORT_FAILURES = frozenset({"rate_limit", "timeout", "connection", "slot_wait", "http_5xx"})
 
 
 def reset_llm_breaker() -> None:
@@ -547,7 +554,8 @@ def parse_rerank_reply(reply) -> list:
     return [item for item in data if isinstance(item, dict)]
 
 
-def rerank_entries(entries, *, config=None, completer=None, batch_size=RERANK_BATCH) -> list:
+def rerank_entries(entries, *, config=None, completer=None, batch_size=RERANK_BATCH,
+                   failures=None) -> list:
     """Runs the entries through the LLM and returns {cve_id, brand_name, relevant}.
 
     Same order as `entries`. If the LLM fails on a batch, those entries stay
@@ -555,6 +563,10 @@ def rerank_entries(entries, *, config=None, completer=None, batch_size=RERANK_BA
     The failure budget is shared by every feed in the cycle (`_LLM_FAILURES`):
     once the gateway stops answering, later feeds do not each pay 2 more
     timeouts before giving up.
+
+    `failures`, when given, is filled with {index: (kind, retry_after, message)}
+    for every entry that was sent and got no verdict. Entries never sent
+    (breaker open) are not in it.
     """
     global _LLM_FAILURES
     call = completer or (lambda prompt: llm_client.complete(
@@ -568,13 +580,23 @@ def rerank_entries(entries, *, config=None, completer=None, batch_size=RERANK_BA
             reply = call(build_rerank_prompt(chunk))
         except Exception as exc:  # a dead LLM must not take the enrich down
             print(f"rerank: {type(exc).__name__}: {str(exc)[:120]}")
+            if failures is not None:
+                failure = (llm_client.error_kind(exc), getattr(exc, "retry_after", None), str(exc))
+                for offset in range(len(chunk)):
+                    failures[start + offset] = failure
             _LLM_FAILURES += 1
             if not llm_available():
                 print(f"rerank: giving up after {_LLM_FAILURES} failed batches")
                 break
             continue
         _LLM_FAILURES = 0
-        for item in parse_rerank_reply(reply):
+        parsed = parse_rerank_reply(reply)
+        if failures is not None:
+            missing = ("invalid_json", None, f"unparseable rerank reply: {(reply or '')[:120]}") \
+                if not parsed else ("missing_item", None, "item absent from the rerank reply")
+            for offset in range(len(chunk)):
+                failures[start + offset] = missing
+        for item in parsed:
             index = item.get("i")
             if not isinstance(index, int) or not 1 <= index <= len(chunk):
                 continue
@@ -595,6 +617,8 @@ def rerank_entries(entries, *, config=None, completer=None, batch_size=RERANK_BA
                 "brand_name": brand if cve_id else None,
                 "relevant": item.get("relevant") is True,
             }
+            if failures is not None:
+                failures.pop(start + index - 1, None)
     return out
 
 
@@ -677,6 +701,7 @@ def load_rss(conn, feeds, *, session=None, timeout=30, rerank=False,
     http = session or requests
     regex_set = set(regex_feeds or ())
     nuevas: dict = {}
+    seen_urls: set = set()
     for url in dict.fromkeys([*(feeds or []), *(regex_feeds or [])]):
         try:
             response = http.get(url, timeout=timeout, headers={"User-Agent": USER_AGENT})
@@ -688,28 +713,100 @@ def load_rss(conn, feeds, *, session=None, timeout=30, rerank=False,
             continue
         entries = parse_feed(content, source=_host(url))
         if rerank and url not in regex_set and llm_available():
+            seen_urls.update(e.get("url") for e in entries if e.get("url"))
             # RSS rotates slowly: what was already reranked is not sent to the
             # LLM again (measured: ~5 min of model per cycle for 0 new mentions).
+            # Entries waiting out a retry backoff are not sent either.
             known = _reranked_urls(conn, entries)
-            fresh = [e for e in entries if (e.get("url") or "") not in known][:RERANK_MAX_ENTRIES]
-            if fresh:
-                reranked = rerank_entries(fresh, config=config, completer=completer)
-                mentions = mentions_from_rerank(fresh, reranked)
-                mentions.extend(collect_mentions([e for e,v in zip(fresh,reranked) if not v]))
-                _mark_reranked(conn, fresh, reranked)
-            else:
-                mentions = []
+            waiting = llm_queue.waiting_keys(
+                conn, llm_queue.RERANK,
+                [e.get("url") for e in entries if (e.get("url") or "") not in known])
+            fresh = [e for e in entries
+                     if (e.get("url") or "") not in known and (e.get("url") or "") not in waiting
+                     ][:RERANK_MAX_ENTRIES]
+            mentions = _rerank_and_settle(conn, url, fresh, config=config, completer=completer) \
+                if fresh else []
         else:
             # Catalogs come newest first: the cap keeps the recent stretch and
             # the upsert takes care of the rest.
             mentions = collect_mentions(entries[:REGEX_MAX_ENTRIES])
-        for mention in mentions:
-            mention['kind'] = 'advisory' if url in regex_set or urlsplit(url).netloc.lower() == 'cvefeed.io' else 'press'
-        for cve_id, delta in upsert_media_mentions(conn, mentions).items():
-            nuevas[cve_id] = nuevas.get(cve_id, 0) + delta
-        apply_mention_brands(conn, mentions)
+        _store_mentions(conn, url, mentions, regex_set, nuevas)
         record_run(conn, 'feed:' + url, 'SUCCESS', {'entries':len(entries),'mentions':len(mentions),'kind':'advisory' if url in regex_set else 'press'})
+    if rerank and llm_available():
+        _drain_rerank_queue(conn, seen_urls, regex_set, nuevas, config=config, completer=completer)
     return nuevas
+
+
+def _mention_kind(feed_url, regex_set) -> str:
+    return 'advisory' if feed_url in regex_set or urlsplit(feed_url).netloc.lower() == 'cvefeed.io' else 'press'
+
+
+def _store_mentions(conn, feed_url, mentions, regex_set, nuevas) -> None:
+    for mention in mentions:
+        mention['kind'] = _mention_kind(feed_url, regex_set)
+    for cve_id, delta in upsert_media_mentions(conn, mentions).items():
+        nuevas[cve_id] = nuevas.get(cve_id, 0) + delta
+    apply_mention_brands(conn, mentions)
+
+
+def _queue_payload(feed_url, entry) -> dict:
+    """What the drain needs to rerank an entry after it left the feed."""
+    keep = {k: entry.get(k) for k in ("url", "title", "summary", "published", "source")}
+    keep["cve_ids"] = sorted(str(c) for c in (entry.get("cve_ids") or []))
+    keep["feed"] = feed_url
+    return keep
+
+
+def _rerank_and_settle(conn, feed_url, entries, *, config=None, completer=None) -> list:
+    """Reranks `entries` and settles each one. Returns the mentions to store.
+
+    - verdict: mentions from the rerank, URL marked, queue row (if any) dropped;
+    - failed: queued for a retry with backoff, no mentions yet;
+    - failed for the last time: regex fallback and URL marked, so it stops
+      coming back;
+    - never sent (breaker open): left alone, it is fresh again next cycle.
+    """
+    failures: dict = {}
+    reranked = rerank_entries(entries, config=config, completer=completer, failures=failures)
+    answered, fallback = [], []
+    for index, (entry, verdict) in enumerate(zip(entries, reranked)):
+        key = entry.get("url") or ""
+        if verdict:
+            answered.append(key)
+            continue
+        if index not in failures or not key:
+            continue
+        kind, retry_after, message = failures[index]
+        outcome = llm_queue.record_failure(
+            conn, llm_queue.RERANK, key, error_kind=kind, message=message,
+            retry_after=retry_after, payload=_queue_payload(feed_url, entry))
+        _LLM_METRICS[f"rerank.fail.{kind}"] += 1
+        if outcome["exhausted"]:
+            _LLM_METRICS["rerank.fallback"] += 1
+            reranked[index] = {"fallback": True}
+            fallback.append(entry)
+        else:
+            _LLM_METRICS["rerank.requeued"] += 1
+    _LLM_METRICS["rerank.retried_ok"] += llm_queue.record_success(conn, llm_queue.RERANK, answered)
+    mentions = mentions_from_rerank(entries, reranked)
+    mentions.extend(collect_mentions(fallback))
+    _mark_reranked(conn, entries, reranked)
+    return mentions
+
+
+def _drain_rerank_queue(conn, seen_urls, regex_set, nuevas, *, config=None, completer=None) -> None:
+    """Due rerank retries whose entry is no longer in any feed of this run."""
+    rows = llm_queue.due_items(conn, llm_queue.RERANK, RERANK_MAX_ENTRIES, exclude=seen_urls)
+    by_feed: dict = {}
+    for row in rows:
+        payload = row.get("payload") or {}
+        if payload.get("url"):
+            by_feed.setdefault(payload.get("feed") or "", []).append(payload)
+    for feed_url, entries in by_feed.items():
+        if not llm_available():
+            return
+        mentions = _rerank_and_settle(conn, feed_url, entries, config=config, completer=completer)
+        _store_mentions(conn, feed_url, mentions, regex_set, nuevas)
 
 
 def apply_mention_brands(conn, mentions) -> int:
@@ -1043,6 +1140,23 @@ def analyze_tone_batch(items, *, completer=None, config=None, session=None) -> l
     if not batch:
         return []
 
+    answered, failure = _tone_call(batch, completer=completer, config=config, session=session)
+    if failure:
+        print(f"LLM: {failure[2]}. Falling back to the heuristic.")
+    results = []
+    for item in batch:
+        cve_id = item["cve_id"].strip().upper()
+        # No model reply (or no usable tone_score) means the heuristic decides.
+        results.append(_llm_tone_result(item, answered.get(cve_id), config)
+                       or _heuristic_tone_result(item))
+    return results
+
+
+def _tone_call(batch, *, completer=None, config=None, session=None):
+    """One LLM call for the batch: ({cve_id: entry}, failure or None).
+
+    failure = (kind, retry_after, message), kind as in core.llm.error_kind.
+    """
     answered: dict = {}
     try:
         llm = completer or llm_client.complete
@@ -1057,39 +1171,43 @@ def analyze_tone_batch(items, *, completer=None, config=None, session=None) -> l
             if cve_id:
                 answered[cve_id] = entry
     except Exception as exc:
-        print(f"LLM: {exc}. Falling back to the heuristic.")
+        return {}, (llm_client.error_kind(exc), getattr(exc, "retry_after", None), str(exc))
+    return answered, None
 
-    results = []
-    for item in batch:
-        cve_id = item["cve_id"].strip().upper()
-        title = item.get("title") or ""
-        entry = answered.get(cve_id)
-        tone = _to_tone(entry.get("tone_score")) if entry else None
-        if tone is None:
-            # No model reply (or no usable tone_score) means the heuristic decides.
-            branding, brand_name = heuristic_branding(title)
-            results.append({
-                "cve_id": cve_id,
-                "tone_score": heuristic_tone(title),
-                "branding": branding,
-                "brand_name": brand_name,
-                "source": "heuristic", "model": "heuristic-v2", "sample": title,
-            })
-            continue
-        branding = _as_bool(entry.get("branding"))
-        brand_name = _as_text(entry.get('brand_name'))
-        if not brand_name or brand_name.lower() not in title.lower() or brand_name.lower() in {'openssl','sharepoint','microsoft','windows','linux','chrome','firefox','pwn2own'}:
-            branding = False
-        results.append({
-            "cve_id": cve_id,
-            "tone_score": tone,
-            "branding": branding,
-            "brand_name": brand_name if branding else None,
-            "source": "llm",
-            "model": getattr(config, 'model', None) or os.getenv('LLM_MODEL') or 'configured-default',
-            "sample": title,
-        })
-    return results
+
+def _llm_tone_result(item, entry, config):
+    """The row from the model's entry, or None when it has no usable tone_score."""
+    tone = _to_tone(entry.get("tone_score")) if entry else None
+    if tone is None:
+        return None
+    cve_id = item["cve_id"].strip().upper()
+    title = item.get("title") or ""
+    branding = _as_bool(entry.get("branding"))
+    brand_name = _as_text(entry.get('brand_name'))
+    if not brand_name or brand_name.lower() not in title.lower() or brand_name.lower() in {'openssl','sharepoint','microsoft','windows','linux','chrome','firefox','pwn2own'}:
+        branding = False
+    return {
+        "cve_id": cve_id,
+        "tone_score": tone,
+        "branding": branding,
+        "brand_name": brand_name if branding else None,
+        "source": "llm",
+        "model": getattr(config, 'model', None) or os.getenv('LLM_MODEL') or 'configured-default',
+        "sample": title,
+    }
+
+
+def _heuristic_tone_result(item) -> dict:
+    cve_id = item["cve_id"].strip().upper()
+    title = item.get("title") or ""
+    branding, brand_name = heuristic_branding(title)
+    return {
+        "cve_id": cve_id,
+        "tone_score": heuristic_tone(title),
+        "branding": branding,
+        "brand_name": brand_name,
+        "source": "heuristic", "model": "heuristic-v2", "sample": title,
+    }
 
 
 def upsert_tone(conn, results) -> int:
@@ -1124,7 +1242,8 @@ def upsert_tone(conn, results) -> int:
 
 
 def select_tone_targets(conn, limit=50) -> list:
-    """Headlines to analyze: the CVEs that never had a tone_score come first."""
+    """Headlines to analyze: due retries first, then the CVEs that never had a
+    tone_score. CVEs still waiting out a retry backoff are left out."""
     rows = conn.execute("""
         SELECT m.cve_id AS cve_id, string_agg(m.title, E'\\n' ORDER BY m.id DESC) AS title
         FROM (
@@ -1132,25 +1251,77 @@ def select_tone_targets(conn, limit=50) -> list:
             FROM media_mentions WHERE kind='press' AND title IS NOT NULL AND title <> ''
         ) m
         LEFT JOIN enrichments e ON e.cve_id=m.cve_id
+        LEFT JOIN llm_retry_queue q ON q.task_kind='tone' AND q.item_key=m.cve_id
         WHERE m.rank <= 5
+          AND (q.item_key IS NULL OR q.next_attempt_at <= CURRENT_TIMESTAMP)
         GROUP BY m.cve_id
-        ORDER BY bool_and(e.tone_score IS NOT NULL), max(m.id) DESC
+        ORDER BY bool_or(q.item_key IS NOT NULL) DESC,
+                 bool_and(e.tone_score IS NOT NULL), max(m.id) DESC
         LIMIT ?
     """, (max(0,int(limit)),)).fetchall()
     return [{'cve_id':row['cve_id'],'title':row['title']} for row in rows]
 
 def load_tone(conn, *, limit=50, batch_size=10, completer=None, config=None,
               session=None) -> int:
-    """One batch = one call. 10 headlines per batch by default."""
+    """One batch = one call. 10 headlines per batch by default.
+
+    A CVE the model did not answer (429, timeout, empty or cut reply, broken
+    JSON, CVE missing from the reply) goes to the retry queue instead of the
+    heuristic. The heuristic is only written on its last allowed attempt
+    (LLM_RETRY_MAX_ATTEMPTS). Saturation failures share the cycle breaker with
+    the rerank: once open, the remaining batches are not sent this cycle.
+    """
+    global _LLM_FAILURES
     targets = select_tone_targets(conn, limit)
     size = max(1, int(batch_size))
     updated = 0
     for start in range(0, len(targets), size):
+        if not llm_available():
+            _LLM_METRICS["tone.skipped_breaker"] += len(targets) - start
+            break
         chunk = targets[start:start + size]
-        updated += upsert_tone(conn, analyze_tone_batch(
-            chunk, completer=completer, config=config, session=session,
-        ))
+        answered, failure = _tone_call(chunk, completer=completer, config=config, session=session)
+        if failure and failure[0] in TRANSPORT_FAILURES:
+            _LLM_FAILURES += 1
+        elif not failure:
+            _LLM_FAILURES = 0
+        if failure:
+            print(f"LLM tone: {failure[0]}: {failure[2][:160]}. Requeued.")
+        results, answered_ids = [], []
+        for item in chunk:
+            cve_id = item["cve_id"].strip().upper()
+            result = _llm_tone_result(item, answered.get(cve_id), config)
+            if result:
+                results.append(result)
+                answered_ids.append(cve_id)
+                continue
+            kind, retry_after, message = failure or (
+                "missing_item", None, "CVE absent from the reply or without a numeric tone_score")
+            outcome = llm_queue.record_failure(
+                conn, llm_queue.TONE, cve_id, error_kind=kind, message=message,
+                retry_after=retry_after)
+            _LLM_METRICS[f"tone.fail.{kind}"] += 1
+            if outcome["exhausted"]:
+                _LLM_METRICS["tone.fallback"] += 1
+                results.append(_heuristic_tone_result(item))
+            else:
+                _LLM_METRICS["tone.requeued"] += 1
+        updated += upsert_tone(conn, results)
+        _LLM_METRICS["tone.retried_ok"] += llm_queue.record_success(conn, llm_queue.TONE, answered_ids)
     return updated
+
+
+def llm_run_metrics(conn=None) -> dict:
+    """Counters of this run: client calls/failures by kind, queue outcomes, depth."""
+    metrics = {f"client.{k}": v for k, v in sorted(llm_client.stats_snapshot().items())}
+    metrics.update(sorted(_LLM_METRICS.items()))
+    if conn is not None:
+        try:
+            for kind, n in llm_queue.pending_counts(conn).items():
+                metrics[f"queue.{kind}"] = n
+        except Exception:
+            pass
+    return metrics
 
 
 # --------------------------------------------------------------------------
@@ -1174,6 +1345,8 @@ def run(*, skip_kev=False, skip_epss=False, skip_rss=False, skip_github=False,
     sources = load_sources_config(sources_path)
     conn = get_db(db_path)
     reset_llm_breaker()  # el presupuesto de fallos es por ciclo
+    _LLM_METRICS.clear()
+    llm_client.reset_stats()
     skip_llm = skip_llm or os.getenv('LLM_PROVIDER', '').lower() == 'none'
     # Con un completer inyectado (tests) no se toca la red.
     if not skip_llm and completer is None and not probe_llm(session=session):
@@ -1208,6 +1381,9 @@ def run(*, skip_kev=False, skip_epss=False, skip_rss=False, skip_github=False,
             summary['attention'] = step('attention', lambda: load_attention(
                 conn, int(attention_cfg.get('limit', 15)), session=session))
         summary['errors'] = errors
+        if not skip_llm:
+            summary['llm'] = llm_run_metrics(conn)
+            print("llm: " + " ".join(f"{k}={v}" for k, v in summary['llm'].items()))
         conn.commit()
     finally:
         conn.close()
