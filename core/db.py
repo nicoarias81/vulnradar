@@ -391,13 +391,24 @@ def init_db(path: Path | str | None = None):
 
 
 def ensure_cve_stub(conn, cve_id: str) -> None:
+    """Minimal parent row so KEV/EPSS/intel signals are not lost before sync.
+
+    Stubs are RESERVED, not PUBLISHED: scoring and the dashboard only cover
+    published records. ON CONFLICT DO NOTHING keeps an existing PUBLISHED or
+    REJECTED row intact.
     """
-    Minimal row in cves so signals (KEV/EPSS) are not lost for CVEs the sync
-    has not brought yet. The enrichments FK requires the parent CVE.
-    """
-    conn.execute(
-        "INSERT INTO cves (cve_id) VALUES (?) ON CONFLICT (cve_id) DO NOTHING",
-        (cve_id,),
+    if cve_id:
+        ensure_cve_stubs(conn, [cve_id])
+
+
+def ensure_cve_stubs(conn, cve_ids) -> None:
+    ids = sorted({cve for cve in cve_ids if cve})
+    if not ids:
+        return
+    conn.executemany(
+        "INSERT INTO cves (cve_id, record_state) VALUES (?, 'RESERVED') "
+        "ON CONFLICT (cve_id) DO NOTHING",
+        [(cve,) for cve in ids],
     )
 
 
