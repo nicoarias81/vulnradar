@@ -56,6 +56,21 @@ UPSERT_SQL = """
         synced_at = CURRENT_TIMESTAMP
 """
 
+# INSERT, not just UPDATE: a rejected file processed before intel created the
+# stub used to match 0 rows, and the later stub stayed PUBLISHED forever.
+REJECT_SQL = """
+    INSERT INTO cves (cve_id, record_state, raw_json, published, last_modified)
+    VALUES (:cve_id, 'REJECTED', :raw_json, :published, :last_modified)
+    ON CONFLICT (cve_id) DO UPDATE SET
+        record_state = 'REJECTED',
+        raw_json = excluded.raw_json,
+        published = COALESCE(excluded.published, cves.published),
+        last_modified = COALESCE(excluded.last_modified, cves.last_modified),
+        synced_at = CURRENT_TIMESTAMP
+"""
+
+REJECTED_JSON_BACKFILL_KEY = "rejected_json_backfill"
+
 
 # --------------------------------------------------------------------------
 # Sync state (watermark)
@@ -212,15 +227,97 @@ def process_cve_file(path: Path, conn) -> bool:
 
     record = normalize_cve_list_v5(data)
     if record is None:
-        meta = data.get('cveMetadata') or {}
-        if meta.get('state') == 'REJECTED' and meta.get('cveId'):
-            conn.execute("UPDATE cves SET record_state='REJECTED', raw_json=? WHERE cve_id=?",
-                         (json.dumps(data), meta['cveId']))
-            conn.execute("DELETE FROM scores WHERE cve_id=?", (meta['cveId'],))
+        apply_rejected(conn, data)
         return False
 
     conn.execute(UPSERT_SQL, record)
     return True
+
+
+def apply_rejected(conn, data) -> bool:
+    """Persists a REJECTED CVE List record, creating the row if needed."""
+    meta = data.get("cveMetadata") or {}
+    cve_id = (meta.get("cveId") or "").strip()
+    if meta.get("state") != "REJECTED" or not cve_id:
+        return False
+    conn.execute(REJECT_SQL, {
+        "cve_id": cve_id,
+        "raw_json": json.dumps(data, ensure_ascii=False),
+        "published": meta.get("datePublished"),
+        "last_modified": meta.get("dateUpdated") or meta.get("dateRejected") or meta.get("dateModified"),
+    })
+    conn.execute("DELETE FROM scores WHERE cve_id=?", (cve_id,))
+    return True
+
+
+def cve_list_file_path(cve_list_path, cve_id: str):
+    """CVE List V5 path: cves/<year>/<n//1000>xxx/<CVE-ID>.json."""
+    parts = (cve_id or "").strip().split("-")
+    if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
+        return None
+    year, number = parts[1], int(parts[2])
+    return Path(cve_list_path) / CVES_SUBDIR / year / f"{number // 1000}xxx" / f"{cve_id}.json"
+
+
+def reconcile_record_states(conn, cve_list_path) -> dict:
+    """Repairs record_state after incremental sync misses or legacy upserts.
+
+    - Rows whose stored raw_json is already REJECTED but record_state is not
+      (legacy full syncs upserted them as PUBLISHED) are marked REJECTED and their scores are dropped.
+      The heavy JSON scan runs once, then a watermark skips it.
+    - Empty PUBLISHED stubs (intel/media created the row after a rejected file
+      was last processed, or for an ID that is still reserved) are looked up
+      in the local mirror: rejected/published files are applied; otherwise
+      the stub becomes RESERVED so scoring does not treat it as published.
+    """
+    marked = 0
+    if get_state(conn, REJECTED_JSON_BACKFILL_KEY) != "1":
+        rows = conn.execute(
+            """
+            UPDATE cves
+            SET record_state = 'REJECTED'
+            WHERE record_state IS DISTINCT FROM 'REJECTED'
+              AND raw_json IS NOT NULL
+              AND raw_json::jsonb #>> '{cveMetadata,state}' = 'REJECTED'
+            RETURNING cve_id
+            """
+        ).fetchall()
+        ids = [row["cve_id"] for row in rows]
+        for start in range(0, len(ids), 2000):
+            conn.execute("DELETE FROM scores WHERE cve_id = ANY(?)", (ids[start:start + 2000],))
+        marked = len(ids)
+        set_state(conn, REJECTED_JSON_BACKFILL_KEY, "1")
+        conn.commit()
+
+    repaired = reserved = 0
+    stubs = conn.execute(
+        """
+        SELECT cve_id FROM cves
+        WHERE record_state = 'PUBLISHED'
+          AND raw_json IS NULL
+          AND published IS NULL
+          AND cvss_score IS NULL
+          AND (description IS NULL OR description = '')
+        """
+    ).fetchall()
+    for row in stubs:
+        path = cve_list_file_path(cve_list_path, row["cve_id"])
+        if path is not None and path.is_file():
+            process_cve_file(path, conn)
+            repaired += 1
+        else:
+            conn.execute(
+                "UPDATE cves SET record_state = 'RESERVED' WHERE cve_id = ?",
+                (row["cve_id"],),
+            )
+            reserved += 1
+    if stubs:
+        conn.commit()
+    return {
+        "rejected_from_json": marked,
+        "stubs_from_mirror": repaired,
+        "stubs_reserved": reserved,
+    }
 
 
 def plan_files(cve_list_path: Path, old_head, new_head: str, full: bool):
@@ -300,6 +397,8 @@ def sync(full: bool = False, cve_list_path=None, db_path=None) -> dict:
         )
 
         stats = process_files(files, conn)
+        repair = reconcile_record_states(conn, mirror)
+        stats.update(repair)
         set_state(conn, HEAD_KEY, new_head)
         set_state(conn, SYNCED_AT_KEY, _now_iso())
         conn.commit()
@@ -308,7 +407,10 @@ def sync(full: bool = False, cve_list_path=None, db_path=None) -> dict:
 
     print(
         f"Sync {mode} done. Files: {stats['files']} | "
-        f"upserts: {stats['processed']} | skipped: {stats['skipped']}."
+        f"upserts: {stats['processed']} | skipped: {stats['skipped']} | "
+        f"rejected backfill: {stats.get('rejected_from_json', 0)} | "
+        f"stubs repaired: {stats.get('stubs_from_mirror', 0)} | "
+        f"stubs reserved: {stats.get('stubs_reserved', 0)}."
     )
     return {
         "mode": mode,

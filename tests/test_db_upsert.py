@@ -107,6 +107,7 @@ def test_kev_creates_cve_stub_to_keep_the_signal(conn):
 
     assert stub is not None
     assert stub["description"] is None
+    assert stub["record_state"] == "RESERVED"
     assert row["in_kev"] == 1
 
 
@@ -208,6 +209,10 @@ def test_scoring_ignores_stubs_without_sync_data(conn):
 
     assert score_all(conn) == 0
     assert _count(conn, "scores", "CVE-2026-7777") == 0
+    state = conn.execute(
+        "SELECT record_state FROM cves WHERE cve_id = ?", ("CVE-2026-7777",)
+    ).fetchone()["record_state"]
+    assert state == "RESERVED"
 
 
 def test_process_cve_file_normalizes_and_upserts(conn):
