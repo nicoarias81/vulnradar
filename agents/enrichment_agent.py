@@ -53,8 +53,168 @@ DEFAULT_POC_QUERY = "{cve_id}"
 # Corroboration thresholds for a public PoC: below these a repo is a name grab
 # (squatters publish CVE-XXXX-NNNNN repos within hours of disclosure).
 
+
 # CVE-YYYY-NNNN (sequence of 4+ digits).
 CVE_PATTERN = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.IGNORECASE)
+
+# Tokens too generic to prove a mention is about this product.
+_PRODUCT_STOPWORDS = frozenset({
+    "software", "foundation", "server", "servers", "inc", "ltd", "llc", "the",
+    "and", "for", "open", "source", "linux", "windows", "google", "microsoft",
+    "apple", "gnu", "project", "community", "plugin", "plugins", "extension",
+    "component", "components", "data", "center", "cloud", "security", "system",
+    "systems", "group", "labs", "corp", "corporation", "company",
+    "technologies", "technology", "networks", "network", "international",
+    "version", "versions", "update", "updates", "platform", "platforms",
+    "enterprise", "core", "web", "app", "apps", "application", "applications",
+    "service", "services", "tool", "tools", "manager", "management", "suite",
+    "studio", "edition", "eol", "plus", "patch", "able", "free", "official",
+    "com", "org", "net", "io", "home", "pro",
+})
+# Product/vendor/outlet names that are not vulnerability nicknames.
+REJECTED_BRANDS = frozenset({
+    "openssl", "sharepoint", "microsoft", "windows", "linux", "chrome",
+    "firefox", "pwn2own", "iphone", "macos", "ios", "android", "fortigate",
+    "apache", "nginx", "bleepingcomputer", "rescana", "blaze media",
+    "grok bot", "securityweek", "dark reading",
+})
+_OUTLET_SUFFIX = re.compile(
+    r"[\-|:•]\s*([A-Za-z0-9][A-Za-z0-9 .&]{1,40})\s*$"
+)
+_ROUNDUP_TITLE = re.compile(
+    r"\b\d+\s+(?:exploited\s+)?(?:flaws|vulnerabilities|cves)\b",
+    re.IGNORECASE,
+)
+
+
+def product_tokens(*parts) -> set:
+    """Distinct, specific tokens from vendor/product strings."""
+    out = set()
+    for part in parts:
+        for tok in re.split(r"[^A-Za-z0-9]+", part or ""):
+            if len(tok) >= 4 and tok.lower() not in _PRODUCT_STOPWORDS:
+                out.add(tok.lower())
+    return out
+
+
+def contains_cve(text, cve_id) -> bool:
+    """True when this exact CVE id appears, not a longer neighbour id."""
+    cve = (cve_id or "").strip().upper()
+    if not cve or not CVE_PATTERN.fullmatch(cve):
+        return False
+    return re.search(
+        r"(^|[^A-Z0-9])" + re.escape(cve) + r"([^0-9]|$)",
+        text or "",
+        re.IGNORECASE,
+    ) is not None
+
+
+def cves_in_text(text) -> set:
+    return {m.group(0).upper() for m in CVE_PATTERN.finditer(text or "")}
+
+
+def _text_segments(text) -> list:
+    """Sentences and lines only: never the whole concatenated title+summary."""
+    blob = (text or "").strip()
+    if not blob:
+        return []
+    out, seen = [], set()
+    for part in re.split(r"[\n\r]+", blob):
+        for piece in re.split(r"(?<=[.!?])\s+", part):
+            item = " ".join(piece.split())
+            if item and item not in seen:
+                seen.add(item)
+                out.append(item)
+    return out
+
+
+def _nearest_cve(text, brand) -> str | None:
+    """CVE id closest to the first occurrence of brand, if any."""
+    low = (text or "").lower()
+    brand_l = (brand or "").lower()
+    at = low.find(brand_l)
+    if at < 0:
+        return None
+    brand_mid = at + len(brand_l) / 2
+    nearest, best = None, None
+    for match in CVE_PATTERN.finditer(text or ""):
+        mid = (match.start() + match.end()) / 2
+        dist = abs(mid - brand_mid)
+        if best is None or dist < best:
+            nearest, best = match.group(0).upper(), dist
+    return nearest
+
+
+def _is_outlet_brand(brand, title="", source="") -> bool:
+    name = (brand or "").strip()
+    if not name:
+        return True
+    lowered = name.lower()
+    if source and lowered == str(source).strip().lower():
+        return True
+    suffix = _OUTLET_SUFFIX.search(title or "")
+    return bool(suffix and suffix.group(1).strip().lower() == lowered)
+
+
+def brand_is_grounded(cve_id, brand, text, *, source=None, vendor=None, product=None) -> bool:
+    """True when `brand` is a nickname for this CVE in this single text.
+
+    A brand that merely appears in a multi-CVE or multi-topic roundup, or
+    only as an outlet suffix, is not attributed to the CVE.
+    """
+    name = (brand or "").strip()
+    cve = (cve_id or "").strip().upper()
+    blob = text or ""
+    if not name or not cve or len(name) > 48 or len(name.split()) > 3:
+        return False
+    if name.lower() not in blob.lower():
+        return False
+    if name.lower() in REJECTED_BRANDS or _is_outlet_brand(name, blob, source or ""):
+        return False
+    return any(
+        _brand_grounded_in_segment(cve, name, segment, vendor=vendor, product=product)
+        for segment in _text_segments(blob)
+    )
+
+
+def _brand_grounded_in_segment(cve, name, blob, *, vendor=None, product=None) -> bool:
+    if name.lower() not in (blob or "").lower():
+        return False
+    ids = cves_in_text(blob)
+    if ids:
+        if cve not in ids:
+            return False
+        if len(ids) > 1 and _nearest_cve(blob, name) != cve:
+            return False
+        return True
+    # Multi-CVE/topic roundups without an id are not a source of nicknames.
+    if _ROUNDUP_TITLE.search(blob):
+        return False
+    # No CVE in the text: only accept a clear nickname or a product match.
+    tokens = product_tokens(vendor, product)
+    if tokens and any(re.search(r"\b" + re.escape(tok) + r"\b", blob, re.I) for tok in tokens):
+        return True
+    if any(known.lower() == name.lower() for known in KNOWN_BRANDS):
+        return True
+    named = NAMED_BRAND.search(blob)
+    if named and named.group(1).lower() == name.lower():
+        return True
+    return False
+
+
+def entry_refers_to_cve(cve_id, entry) -> bool:
+    """Search/RSS hit is about this CVE only if the id appears in the entry."""
+    text = " ".join(str(entry.get(k) or "") for k in ("title", "summary", "url", "story_text"))
+    if contains_cve(text, cve_id):
+        return True
+    ids = {str(c).upper() for c in (entry.get("cve_ids") or []) if CVE_PATTERN.fullmatch(str(c))}
+    return (cve_id or "").strip().upper() in ids
+
+
+def _tone_headlines(title) -> list:
+    return [line.strip() for line in str(title or "").splitlines() if line.strip()]
+
+
 
 
 # --------------------------------------------------------------------------
@@ -270,13 +430,19 @@ def search_mentions(cve_id, brand_name=None, *, session=None,
             response.raise_for_status()
         except Exception:
             continue
-        for entry in parse_feed(response.content, source=f"news:{query}")[:limit]:
+        kept = 0
+        for entry in parse_feed(response.content, source=f"news:{query}"):
             clave = entry["url"]
             if not clave or clave in seen_urls:
+                continue
+            if not entry_refers_to_cve(cve_id, entry):
                 continue
             seen_urls.add(clave)
             entry["cve_id"] = cve_id
             chunks.append(entry)
+            kept += 1
+            if kept >= limit:
+                break
     return chunks
 
 
@@ -325,14 +491,19 @@ def search_mentions_hn(cve_id, *, session=None, timeout=20, limit=30) -> list:
             url = f"https://news.ycombinator.com/item?id={hit.get('objectID')}"
         if url in seen_urls:
             continue
-        seen_urls.add(url)
-        chunks.append({
+        entry = {
             "cve_id": cve_id,
             "url": url,
             "title": titulo,
             "source": "Hacker News",
             "published": hit.get("created_at"),
-        })
+            "summary": hit.get("story_text") or "",
+            "story_text": hit.get("story_text") or "",
+        }
+        if not entry_refers_to_cve(cve_id, entry):
+            continue
+        seen_urls.add(url)
+        chunks.append(entry)
     return chunks
 
 
@@ -603,14 +774,15 @@ def rerank_entries(entries, *, config=None, completer=None, batch_size=RERANK_BA
             cve_id = str(item.get("cve_id") or "").strip().upper() or None
             if cve_id and not CVE_PATTERN.fullmatch(cve_id):
                 cve_id = None
-            input_text = ' '.join(str(chunk[index-1].get(k) or '') for k in ('title','summary','url'))
-            if cve_id and cve_id not in entry_cve_ids(chunk[index-1]):
+            entry = chunk[index-1]
+            if cve_id and cve_id not in entry_cve_ids(entry):
                 cve_id = None
             brand = str(item.get("brand_name") or "").strip() or None
             # A nickname with no CVE cannot be attached to any row.
-            if brand and len(brand) > 48:
-                brand = None
-            if brand and brand.lower() not in input_text.lower():
+            if brand and not (cve_id and any(
+                brand_is_grounded(cve_id, brand, entry.get(k) or "")
+                for k in ("title", "summary")
+            )):
                 brand = None
             out[start + index - 1] = {
                 "cve_id": cve_id,
@@ -680,7 +852,19 @@ def mentions_from_rerank(entries, reranked) -> list:
             # feedparser hands back RFC 822 ("Wed, 30 Sep 2026 07:00:00 GMT"):
             # storing it raw breaks every text comparison against an ISO date.
             "published": _iso_date(entry),
-            "brand_name": verdict.get("brand_name") if linked_id == cve_id else None,
+            "brand_name": (
+                verdict.get("brand_name")
+                if linked_id == cve_id and any(
+                    brand_is_grounded(
+                        linked_id,
+                        verdict.get("brand_name"),
+                        entry.get(k) or "",
+                        source=entry.get("source"),
+                    )
+                    for k in ("title", "summary")
+                )
+                else None
+            ),
         })
     return mentions
 
@@ -819,6 +1003,13 @@ def apply_mention_brands(conn, mentions) -> int:
         brand = (mention.get("brand_name") or "").strip()
         cve_id = (mention.get("cve_id") or "").strip().upper()
         if not brand or not cve_id:
+            continue
+        if not brand_is_grounded(
+            cve_id,
+            brand,
+            mention.get("title") or "",
+            source=mention.get("source"),
+        ):
             continue
         current = conn.execute(
             "SELECT brand_name FROM enrichments WHERE cve_id = ?", (cve_id,)
@@ -1184,7 +1375,12 @@ def _llm_tone_result(item, entry, config):
     title = item.get("title") or ""
     branding = _as_bool(entry.get("branding"))
     brand_name = _as_text(entry.get('brand_name'))
-    if not brand_name or brand_name.lower() not in title.lower() or brand_name.lower() in {'openssl','sharepoint','microsoft','windows','linux','chrome','firefox','pwn2own'}:
+    if branding and brand_name:
+        branding = any(
+            brand_is_grounded(cve_id, brand_name, headline)
+            for headline in (_tone_headlines(title) or [title])
+        )
+    else:
         branding = False
     return {
         "cve_id": cve_id,
@@ -1200,7 +1396,12 @@ def _llm_tone_result(item, entry, config):
 def _heuristic_tone_result(item) -> dict:
     cve_id = item["cve_id"].strip().upper()
     title = item.get("title") or ""
-    branding, brand_name = heuristic_branding(title)
+    branding, brand_name = False, None
+    for headline in (_tone_headlines(title) or [title]):
+        found, name = heuristic_branding(headline)
+        if found and brand_is_grounded(cve_id, name, headline):
+            branding, brand_name = True, name
+            break
     return {
         "cve_id": cve_id,
         "tone_score": heuristic_tone(title),
@@ -1337,6 +1538,157 @@ def load_sources_config(path=None) -> dict:
     return sources if isinstance(sources, dict) else {}
 
 
+
+def _mention_text(mention) -> str:
+    return " ".join(str(mention.get(k) or "") for k in ("title", "url"))
+
+
+def mention_is_anchor(cve_id, mention, *, vendor=None, product=None) -> bool:
+    """A mention that itself talks about this CVE or its product."""
+    text = _mention_text(mention)
+    if contains_cve(text, cve_id):
+        return True
+    if cves_in_text(text) - { (cve_id or "").strip().upper() }:
+        return False
+    tokens = product_tokens(vendor, product)
+    return any(re.search(r"\b" + re.escape(tok) + r"\b", text, re.I) for tok in tokens)
+
+
+def repair_ungrounded_mentions_and_brands(conn) -> dict:
+    """Drop mis-attributed press hits and ungrounded nicknames. Idempotent.
+
+    Used at the end of every enrichment cycle to undo two historical bugs:
+    news search attached every result (including brand-name queries) to the
+    CVE, and tone/rerank copied a nickname from a multi-topic roundup.
+    """
+    rows = conn.execute(
+        """
+        SELECT m.id AS id, m.cve_id AS cve_id, m.title AS title, m.url AS url,
+               m.source AS source, c.vendor AS vendor, c.product AS product
+        FROM media_mentions m
+        LEFT JOIN cves c ON c.cve_id = m.cve_id
+        """
+    ).fetchall()
+    grouped: dict = {}
+    for row in rows:
+        grouped.setdefault(row["cve_id"], []).append(row)
+
+    drop_ids = []
+    confirmed_brands: dict = {}
+    for cve_id, mentions in grouped.items():
+        vendor = mentions[0]["vendor"] if mentions else None
+        product = mentions[0]["product"] if mentions else None
+        anchors = [
+            m for m in mentions
+            if mention_is_anchor(cve_id, m, vendor=vendor, product=product)
+        ]
+        brands = []
+        for mention in anchors:
+            # Any token that already looks like a nickname in an anchor.
+            title = mention.get("title") or ""
+            heuristic, name = heuristic_branding(title)
+            candidates = [name] if heuristic and name else []
+            # Also consider an already stored brand if it is in this title.
+            for cand in candidates:
+                if brand_is_grounded(
+                    cve_id, cand, title,
+                    source=mention.get("source"), vendor=vendor, product=product,
+                ):
+                    brands.append(cand)
+        # Unique, case-insensitive confirmed set.
+        confirmed = {}
+        for name in brands:
+            confirmed.setdefault(name.lower(), name)
+        confirmed_brands[cve_id] = confirmed
+        confirmed_l = set(confirmed)
+        for mention in mentions:
+            text = _mention_text(mention)
+            if mention_is_anchor(cve_id, mention, vendor=vendor, product=product):
+                continue
+            title = mention.get("title") or ""
+            if confirmed_l and any(b in title.lower() for b in confirmed_l) and not (
+                cves_in_text(text) - {cve_id}
+            ):
+                continue
+            drop_ids.append(mention["id"])
+
+    dropped = 0
+    for i in range(0, len(drop_ids), 500):
+        chunk = drop_ids[i:i + 500]
+        conn.execute(
+            "DELETE FROM media_mentions WHERE id = ANY(?)",
+            (chunk,),
+        )
+        dropped += len(chunk)
+
+    affected = sorted({m["cve_id"] for m in rows})
+    recounted = 0
+    if affected:
+        conn.execute(
+            """
+            UPDATE enrichments e
+            SET media_count = COALESCE(s.n, 0), updated_at = CURRENT_TIMESTAMP
+            FROM (
+                SELECT e2.cve_id AS cve_id, COUNT(m.id) AS n
+                FROM enrichments e2
+                LEFT JOIN media_mentions m ON m.cve_id = e2.cve_id
+                WHERE e2.cve_id = ANY(?)
+                GROUP BY e2.cve_id
+            ) s
+            WHERE e.cve_id = s.cve_id
+              AND e.media_count IS DISTINCT FROM s.n
+            """,
+            (affected,),
+        )
+
+    branded_rows = conn.execute(
+        """
+        SELECT e.cve_id AS cve_id, e.brand_name AS brand_name,
+               c.vendor AS vendor, c.product AS product
+        FROM enrichments e
+        LEFT JOIN cves c ON c.cve_id = e.cve_id
+        WHERE e.branding = 1
+          AND e.brand_name IS NOT NULL
+          AND btrim(e.brand_name) <> ''
+        """
+    ).fetchall()
+    remaining = conn.execute(
+        "SELECT cve_id, title, source FROM media_mentions"
+    ).fetchall()
+    titles_by_cve: dict = {}
+    for row in remaining:
+        titles_by_cve.setdefault(row["cve_id"], []).append(row)
+
+    cleared = 0
+    for row in branded_rows:
+        cve_id = row["cve_id"]
+        brand = row["brand_name"]
+        still = any(
+            brand_is_grounded(
+                cve_id, brand, m.get("title") or "",
+                source=m.get("source"), vendor=row["vendor"], product=row["product"],
+            )
+            for m in titles_by_cve.get(cve_id, [])
+        )
+        if still:
+            continue
+        conn.execute(
+            """
+            UPDATE enrichments
+            SET branding = 0, brand_name = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE cve_id = ?
+            """,
+            (cve_id,),
+        )
+        cleared += 1
+
+    return {
+        "mentions_dropped": dropped,
+        "brands_cleared": cleared,
+        "cves_scanned": len(grouped),
+    }
+
+
 def run(*, skip_kev=False, skip_epss=False, skip_rss=False, skip_github=False,
         skip_llm=False, skip_attention=False, db_path=None, sources_path=None,
         github_limit=25, llm_limit=50, llm_batch_size=10, session=None,
@@ -1381,6 +1733,7 @@ def run(*, skip_kev=False, skip_epss=False, skip_rss=False, skip_github=False,
             summary['attention'] = step('attention', lambda: load_attention(
                 conn, int(attention_cfg.get('limit', 15)), session=session))
         summary['errors'] = errors
+        summary['repair'] = step('repair', lambda: repair_ungrounded_mentions_and_brands(conn))
         if not skip_llm:
             summary['llm'] = llm_run_metrics(conn)
             print("llm: " + " ".join(f"{k}={v}" for k, v in summary['llm'].items()))
