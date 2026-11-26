@@ -612,7 +612,7 @@ def test_rerank_entries_llm_down_does_not_lose_entries():
 
 def test_mentions_from_rerank_only_takes_vulns_with_cve():
     entries = [
-        {"title": "Chrome RCE", "url": "https://x/1", "source": "x"},
+        {"title": "ShuffleShock: Chrome RCE CVE-2026-3333", "url": "https://x/1", "source": "x"},
         {"title": "Conferencia anual", "url": "https://x/2", "source": "x"},
         {"title": "Sin cve", "url": "https://x/3", "source": "x"},
     ]

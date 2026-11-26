@@ -87,5 +87,56 @@ def test_detail_places_primary_cards_before_collapsed_prose_and_references():
     assert '<details class="card context-disclosure" id="evidence-context-panel">' in html
     assert '<details class="card context-disclosure" id="source-event-timeline">' in html
     assert 'Read full description' in html
-    assert 'Long description. '*300 in html
+    assert ' '.join(['Long description.']*300) in html
     assert 'detail-summary' in html and 'detail-components' in html and 'detail-sources' in html
+
+
+def test_short_description_has_no_read_more_toggle():
+    html = detail_html(
+        cve_id='CVE-2026-1', description='Short advisory text.',
+        badges='', bars='', hype=1, reality=1, category='Quiet',
+        events='', mentions='', pocs_html='', poc_count=0, now='2026-11-26',
+    )
+    assert 'Read full description' not in html
+    assert '<details class="description-details"' not in html
+    assert 'Short advisory text.' in html
+    assert html.count('Short advisory text.') == 1
+
+
+def test_long_description_hides_preview_when_expanded_and_normalizes_blank_lines():
+    raw = (
+        "** UNSUPPORTED WHEN ASSIGNED ** Deserialization of an inbound SOAP fault "
+        "in Apache Axis 1.x allows unauthenticated remote class instantiation. "
+        "When a SOAP fault carries a detail element, Axis loads the named class "
+        "and, if a data element is also present, instantiates it through its "
+        "String constructor before checking that it is an AxisFault. Loading "
+        "alone runs the class's static initializer.\n\n\n\n"
+        "As Axis 1 has been EOL we recommend you migrate to a different SOAP engine."
+    )
+    html = detail_html(
+        cve_id='CVE-2026-90436', description=raw,
+        badges='', bars='', hype=1, reality=1, category='Quiet',
+        events='', mentions='', pocs_html='', poc_count=0, now='2026-11-26',
+    )
+    from dashboard.markup import normalize_description, description_preview, render_cve_description
+
+    preview, truncated = description_preview(raw)
+    assert truncated
+    assert '…' in preview
+    assert '\n\n\n\n' not in normalize_description(raw)
+    assert normalize_description(raw).count('\n\n') == 1
+    assert 'cve-description' in html
+    assert 'Read full description' in html
+    assert 'Show less' in html
+    assert 'cve-description:has(.description-details[open]) .cve-summary { display: none; }' in html
+    assert html.count('class="muted cve-summary"') == 1
+    assert html.count('class="full-description"') == 1
+    # Full text lives only inside the details body, as paragraphs.
+    assert '<div class="full-description"><p>' in html
+    assert '</p><p>' in html
+    assert 'migrate to a different SOAP engine.' in html
+    # The lead still appears twice in the source (preview + first paragraph);
+    # CSS :has() hides the preview when the details element is open.
+    lead = 'Deserialization of an inbound SOAP fault'
+    assert html.count(lead) == 2
+    assert render_cve_description(raw).startswith('<div class="cve-description">')

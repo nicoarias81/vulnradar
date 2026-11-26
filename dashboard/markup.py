@@ -5,6 +5,7 @@ from datetime import datetime
 from html import escape
 import math
 import os
+import re
 from urllib.parse import urlencode
 from core.labels import category_display
 
@@ -392,7 +393,14 @@ table.mini tr:hover td { background: rgba(255,255,255,.03); }
 .cve-summary { max-width: 100ch; line-height: 1.5; margin-bottom: 4px; }
 .description-details { margin: 4px 0 10px; }
 .description-details > summary, .context-disclosure > summary { cursor: pointer; color: var(--text-muted); font-size: 12px; }
-.full-description { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; color: var(--text-muted); line-height: 1.6; }
+.description-details > summary .desc-less { display: none; }
+.description-details[open] > summary .desc-more { display: none; }
+.description-details[open] > summary .desc-less { display: inline; }
+/* Collapsed: preview only. Expanded: full description only, no duplicated lead. */
+.cve-description:has(.description-details[open]) .cve-summary { display: none; }
+.full-description { overflow-wrap: anywhere; font: inherit; font-size: 13px; color: var(--text-muted); line-height: 1.6; }
+.full-description p { margin: 0 0 0.85em; }
+.full-description p:last-child { margin-bottom: 0; }
 .detail-grid { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr) minmax(0,1fr) minmax(0,1.1fr);
   grid-template-areas: 'summary components sources' 'history history pocs'; align-items: stretch; }
 .detail-grid > .card { min-width: 0; }
@@ -1090,6 +1098,55 @@ def overview_html(
     return document(body, refresh=60)
 
 
+
+DESCRIPTION_PREVIEW_CHARS = 280
+
+
+def normalize_description(text: str) -> str:
+    """Collapse CNA runs of 3+ newlines into a single paragraph break."""
+    normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    normalized = re.sub(r"[ \t]+\n", "\n", normalized)
+    normalized = re.sub(r"\n{3,}", "\n\n", normalized)
+    return normalized.strip()
+
+
+def description_preview(text: str, limit: int = DESCRIPTION_PREVIEW_CHARS) -> tuple[str, bool]:
+    """Compact preview for the collapsed state. True when the full text is longer."""
+    compact = " ".join(normalize_description(text).split())
+    if not compact:
+        return "No description.", False
+    if len(compact) <= limit:
+        return compact, False
+    return compact[:limit] + "…", True
+
+
+def description_paragraphs_html(text: str) -> str:
+    """Full description as paragraphs, with 3+ newlines already normalized."""
+    normalized = normalize_description(text)
+    if not normalized:
+        return ""
+    parts = re.split(r"\n{2,}", normalized)
+    return "".join(f"<p>{escape(part.strip())}</p>" for part in parts if part.strip())
+
+
+def render_cve_description(description: str) -> str:
+    raw = description or ""
+    preview, truncated = description_preview(raw)
+    if not truncated:
+        return f'<p class="muted cve-summary">{escape(preview)}</p>'
+    full = description_paragraphs_html(raw)
+    return (
+        '<div class="cve-description">'
+        f'<p class="muted cve-summary">{escape(preview)}</p>'
+        '<details class="description-details">'
+        '<summary><span class="desc-more">Read full description</span>'
+        '<span class="desc-less">Show less</span></summary>'
+        f'<div class="full-description">{full}</div>'
+        "</details>"
+        "</div>"
+    )
+
+
 def detail_html(
     *,
     cve_id: str,
@@ -1118,10 +1175,7 @@ def detail_html(
         if mention_count else
         f'<div class="foot-note">{INFO_SVG} Based on public data to date.</div>'
     )
-    description_text=' '.join((description or 'No description.').split())
-    preview=description_text[:280]+('…' if len(description_text)>280 else '')
-    expanded_description=(f'<details class="description-details"><summary>Read full description</summary>'
-                          f'<div class="full-description">{escape(description or "")}</div></details>') if len(description_text)>280 else ''
+    description_block = render_cve_description(description)
     priority_info=priority_info or {'available':True,'missing':[],'components':[],'upper_bound':reality,'note':''}
     uncertain=bool(priority_info.get('missing'))
     priority_class='score reality uncertain' if uncertain else 'score reality'
@@ -1141,8 +1195,7 @@ def detail_html(
     <div>
       <h1>{escape(cve_id)}</h1>
       {f'<p class="brand-hero">{escape(brand_name)}</p>' if brand_name else ""}
-      <p class="muted cve-summary">{escape(preview)}</p>
-      {expanded_description}
+      {description_block}
     </div>
     <div class="badges">{badges}</div>
   </div>
