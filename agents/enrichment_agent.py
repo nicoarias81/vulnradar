@@ -170,6 +170,26 @@ def load_kev(conn) -> int:
     raise RuntimeError(f"KEV: no source responded ({last_error})")
 
 
+def epss_last_success(conn):
+    """`(score_date, count)` of the last EPSS run that completed, or (None, None)."""
+    # `run_source` logs a second SUCCESS row for the same run (details = row
+    # count), so the newest row is not necessarily the one with the date.
+    rows = conn.execute(
+        "SELECT details FROM source_runs WHERE source='epss' AND status='SUCCESS' "
+        "ORDER BY id DESC LIMIT 5"
+    ).fetchall()
+    for row in rows:
+        details = row["details"]
+        if isinstance(details, str):
+            try:
+                details = json.loads(details)
+            except ValueError:
+                continue
+        if isinstance(details, dict) and details.get("score_date"):
+            return details["score_date"], details.get("count")
+    return None, None
+
+
 def load_epss(conn) -> int:
     print("Downloading EPSS...")
     url = (load_sources_config().get('epss') or {}).get('url') or EPSS_URL
@@ -182,6 +202,12 @@ def load_epss(conn) -> int:
         if not match:
             raise ValueError('EPSS snapshot lacks model/date metadata')
         model, date = match.groups()
+        # First.org publishes one file per score_date. Re-upserting the same day
+        # rewrites ~400k rows every worker cycle for nothing: skip it.
+        last_date, last_count = epss_last_success(conn)
+        if last_date == date:
+            print(f"EPSS unchanged (score_date {date}): {last_count} CVEs already loaded.")
+            return last_count or 0
         rows = (line for line in stream if line.strip() and not line.startswith("#"))
         count = upsert_epss(conn, csv.DictReader(rows), score_date=date, model_version=model)
         if not count:
