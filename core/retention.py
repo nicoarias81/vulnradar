@@ -35,20 +35,29 @@ RETENTION_DAYS = {
 BATCH_SIZE = 5000
 BATCHES_PER_COMMIT = 40
 
-# Candidates per table. `prune` deletes `ctid IN (<this>)`, LIMIT included, so
-# the two halves share a snapshot.
+# Candidates per table: an index scan on the timestamp column, oldest first,
+# with no join. The planner will not use that index once an anti-join against
+# `scores` is in the same statement (it prefers the primary key and materialises
+# the whole `scores` index for every batch), which made a batch take about a
+# second on 14M rows instead of a few milliseconds.
 CANDIDATE_SELECTS = {
-    "score_evaluations": """
-        SELECT se.ctid FROM score_evaluations se
-        WHERE se.evaluated_at < ?
-          AND NOT EXISTS (
-              SELECT 1 FROM scores s
-              WHERE s.cve_id = se.cve_id AND s.input_hash = se.input_hash
-          )
-        LIMIT ?
-    """,
+    "score_evaluations": "SELECT ctid FROM score_evaluations WHERE evaluated_at < ? LIMIT ?",
     "reranked_urls": "SELECT ctid FROM reranked_urls WHERE reranked_at < ? LIMIT ?",
     "source_runs": "SELECT ctid FROM source_runs WHERE checked_at < ? LIMIT ?",
+}
+
+# The delete repeats the age test on the row itself, so a ctid that was recycled
+# into a newer row between the two statements cannot delete that row. Only
+# VACUUM FULL moves rows, and it takes an exclusive lock while it does.
+DELETE_CONDITIONS = {
+    "score_evaluations": """
+        se.evaluated_at < ?
+        AND NOT EXISTS (
+            SELECT 1 FROM scores s WHERE s.cve_id = se.cve_id AND s.input_hash = se.input_hash
+        )
+    """,
+    "reranked_urls": "t.reranked_at < ?",
+    "source_runs": "t.checked_at < ?",
 }
 
 
@@ -64,16 +73,24 @@ def retention_days(environ=None) -> dict:
 
 
 def _prune_table(conn, table, cutoff) -> int:
-    # One statement per batch: the candidate ctids and the delete share a snapshot,
-    # so a row that moves (only VACUUM FULL moves rows) cannot be hit by mistake.
-    statement = f"DELETE FROM {table} WHERE ctid IN ({CANDIDATE_SELECTS[table]})"
+    select = CANDIDATE_SELECTS[table]
+    alias = "se" if table == "score_evaluations" else "t"
+    delete = f"DELETE FROM {table} {alias} WHERE {alias}.ctid = ANY(?::tid[]) AND {DELETE_CONDITIONS[table]}"
     deleted, batches = 0, 0
     while True:
-        removed = max(conn.execute(statement, (cutoff, BATCH_SIZE)).rowcount, 0)
+        rows = conn.execute(select, (cutoff, BATCH_SIZE)).fetchall()
+        if not rows:
+            break
+        # psycopg returns ctid as text like "(0,12)".
+        ctids = "{" + ",".join(f'"{row[0]}"' for row in rows) + "}"
+        removed = max(conn.execute(delete, (ctids, cutoff)).rowcount, 0)
         deleted += removed
         batches += 1
         if batches % BATCHES_PER_COMMIT == 0:
             conn.commit()
+        # Fewer removed than selected: only rows that must stay (the current
+        # evaluation) are left in that part of the index. Stop; the next cycle
+        # looks again.
         if removed < BATCH_SIZE:
             break
     return deleted
