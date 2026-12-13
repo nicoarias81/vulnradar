@@ -1,6 +1,6 @@
 # VulnRadar
 
-**Open source dual scoring system (Hype vs Reality) for CVEs, designed for agents and extensible.**
+**Source-available (non-commercial) dual scoring system (Hype vs Reality) for CVEs, designed for agents and extensible.**
 
 <a href="https://nan.builders/?ref=built-with-nan">
   <picture>
@@ -14,7 +14,7 @@
 The current product is a public, anonymous radar. User accounts, CMDB integration
 and personal product tracking are outside the current scope.
 
-Base open source version. An asset context layer (inventory + criticality) is
+Base source-available version. An asset context layer (inventory + criticality) is
 planned; its tables and integration proposal are included, but the runtime
 extension is not implemented yet.
 
