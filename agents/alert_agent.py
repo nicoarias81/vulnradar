@@ -129,6 +129,51 @@ def load_scored(conn) -> list:
     return conn.execute(SELECT_SCORED).fetchall()
 
 
+def load_candidates(conn, *, humo_tone=HUMO_TONE_THRESHOLD,
+                    humo_reality=HUMO_REALITY_THRESHOLD, watch=True) -> list:
+    """`load_scored` restricted in SQL to the rows that can fire at least one rule.
+
+    Same columns and order as `load_scored`, a superset of the rows
+    `build_alerts` keeps. The rules still run in Python on this subset, so a
+    rule change here cannot silently drop alerts: it can only add rows.
+    Measured on 300k synthetic scores (29% of them matching a rule):
+    4.5 s -> 1.8 s per run; less on real data, where far fewer rows match.
+    """
+    categories = "'Overhyped', 'Earned the hype', 'Sleeper'" + (", 'Watch'" if watch else "")
+    conditions = (
+        "COALESCE(e.in_kev, 0) <> 0",
+        "COALESCE(e.wild_confirmation, 0) <> 0",
+        "s.exploitation_state IN ('confirmed-exploitation', 'documented-campaign')",
+        f"trim(s.category) IN ({categories})",
+        "(e.tone_score >= ? AND s.reality < ?)",
+    )
+    sql = SELECT_SCORED.replace(
+        "    ORDER BY", "    WHERE " + "\n      OR ".join(conditions) + "\n    ORDER BY"
+    )
+    return conn.execute(sql, (humo_tone, humo_reality)).fetchall()
+
+
+class SentIndex:
+    """`(cve_id, channel, rule)` pairs already in alerts_sent, loaded once per run.
+
+    The delivery loop used to run one query per alert and channel.
+    """
+
+    def __init__(self, conn, channels):
+        self._sent = set()
+        for channel in dict.fromkeys(channels):
+            rows = conn.execute(
+                "SELECT cve_id, rule FROM alerts_sent WHERE channel = ?", (channel,)
+            ).fetchall()
+            self._sent.update((row["cve_id"], channel, row["rule"]) for row in rows)
+
+    def contains(self, alert: Alert, channel: str) -> bool:
+        return (alert.cve_id, channel, alert.rule) in self._sent
+
+    def add(self, alert: Alert, channel: str) -> None:
+        self._sent.add((alert.cve_id, channel, alert.rule))
+
+
 def watch_enabled(env) -> bool:
     """Watch stays on unless the operator turns it off. Thresholds do not change."""
     raw = "" if env is None else env.get(WATCH_ENV, "")
@@ -385,10 +430,11 @@ def run(*, dry_run=False, skip_slack=False, skip_webhook=False, db_path=None,
                "skipped": 0, "failed": 0, "baselined": 0, "deferred": 0,
                "summary_sent": 0, "channels": [name for name, _ in channels]}
     try:
-        rows = load_scored(conn)
+        rows = load_candidates(conn, humo_tone=humo_tone, humo_reality=humo_reality, watch=watch_on)
         alerts = build_alerts(rows, humo_tone=humo_tone, humo_reality=humo_reality, watch=watch_on)
-        summary["evaluated"] = len(rows)
+        summary["evaluated"] = conn.execute("SELECT COUNT(*) FROM scores").fetchone()[0]
         summary["alerts"] = len(alerts)
+        sent = SentIndex(conn, [name for name, _ in channels])
 
         if not channels:
             print("No channels configured: set SLACK_WEBHOOK_URL or ALERT_WEBHOOK_URL.")
@@ -412,7 +458,7 @@ def run(*, dry_run=False, skip_slack=False, skip_webhook=False, db_path=None,
         deferred_by_channel = {name: [] for name, _ in delivering}
         for alert in alerts:
             for channel, url in delivering:
-                if already_sent(conn, alert, channel):
+                if sent.contains(alert, channel):
                     summary["skipped"] += 1
                     continue
                 if limit is not None and attempted >= limit:
@@ -428,6 +474,7 @@ def run(*, dry_run=False, skip_slack=False, skip_webhook=False, db_path=None,
                     continue
                 if post_alert(http, url, payload, channel=channel, cve_id=alert.cve_id):
                     mark_sent(conn, alert, channel, payload_hash(payload))
+                    sent.add(alert, channel)
                     conn.commit()
                     summary["sent"] += 1
                 else:

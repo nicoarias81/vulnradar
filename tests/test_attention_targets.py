@@ -6,6 +6,8 @@ una sola mencion en Google ni HN, porque ordenaba por `attention_checks`
 """
 import pytest
 
+from datetime import datetime, timedelta, timezone
+
 from agents import enrichment_agent as agent
 from core.db import get_db, init_db
 
@@ -16,6 +18,12 @@ def conn(tmp_path):
     db = get_db(path)
     yield db
     db.close()
+
+
+def _day_ago(days):
+    """ISO date `days` back from today: the SQL compares against CURRENT_TIMESTAMP,
+    so a fixed date would stop being 'recent' (60/30 day windows) and rot the test."""
+    return (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00.000Z")
 
 
 def _cve(db, cve_id, published, *, kev=0, poc=0):
@@ -31,8 +39,8 @@ def test_recientes_antes_que_backlog_viejo(conn):
     for i in range(5):
         _cve(conn, f"CVE-2007-{3500 + i}", "2007-07-05T00:00:00.000Z", kev=1, poc=3)
     # recientes sin KEV ni PoC: igual tienen que entrar primero
-    _cve(conn, "CVE-2026-70001", "2026-11-10T00:00:00.000Z")
-    _cve(conn, "CVE-2026-70002", "2026-11-09T00:00:00.000Z")
+    _cve(conn, "CVE-2026-70001", _day_ago(1))
+    _cve(conn, "CVE-2026-70002", _day_ago(2))
 
     targets = [cve for cve, _ in agent.select_attention_targets(conn, 2)]
 
@@ -41,7 +49,7 @@ def test_recientes_antes_que_backlog_viejo(conn):
 
 def test_kev_viejo_no_desplaza_a_lo_reciente_con_poc(conn):
     _cve(conn, "CVE-2007-3500", "2007-07-05T00:00:00.000Z", kev=1, poc=9)
-    _cve(conn, "CVE-2026-71000", "2026-11-08T00:00:00.000Z", poc=1)
+    _cve(conn, "CVE-2026-71000", _day_ago(3), poc=1)
 
     targets = [cve for cve, _ in agent.select_attention_targets(conn, 1)]
 
@@ -49,7 +57,7 @@ def test_kev_viejo_no_desplaza_a_lo_reciente_con_poc(conn):
 
 
 def test_no_devuelve_cves_sin_publicar(conn):
-    _cve(conn, "CVE-2026-72000", "2026-11-10T00:00:00.000Z")
+    _cve(conn, "CVE-2026-72000", _day_ago(1))
     conn.execute("UPDATE cves SET record_state='REJECTED' WHERE cve_id='CVE-2026-72000'")
     conn.commit()
 
@@ -57,7 +65,7 @@ def test_no_devuelve_cves_sin_publicar(conn):
 
 
 def test_marca_rechequeo_de_6_horas(conn):
-    _cve(conn, "CVE-2026-73000", "2026-11-10T00:00:00.000Z")
+    _cve(conn, "CVE-2026-73000", _day_ago(1))
     conn.commit()
 
     class _Resp:

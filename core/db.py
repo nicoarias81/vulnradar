@@ -7,6 +7,7 @@ with a `t_<hash>` schema per key (it used to be a SQLite file).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import time
@@ -329,6 +330,39 @@ def _ensure_check_constraints(conn) -> None:
         conn.commit()
 
 
+def _backfill_priority_available(conn) -> None:
+    """One-time copy of snapshot `priority.available` into `scores.priority_available`.
+
+    Rows scored before the column existed keep NULL until the next rescore.
+    The chart reads the column, so backfill at startup instead of waiting.
+    Rows without a v6 snapshot get TRUE (the chart uses `reality` for them).
+    """
+    conn.rollback()
+    conn.execute(
+        "UPDATE scores SET priority_available=true WHERE priority_available IS NULL "
+        "AND left(algorithm_version,2)<>'v6'"
+    )
+    rows = conn.execute(
+        """
+        SELECT s.cve_id, ev.input_snapshot FROM scores s
+        JOIN score_evaluations ev ON ev.cve_id=s.cve_id AND ev.input_hash=s.input_hash
+        WHERE s.priority_available IS NULL AND left(s.algorithm_version,2)='v6'
+        """
+    ).fetchall()
+    updates = []
+    for row in rows:
+        try:
+            available = json.loads(row["input_snapshot"] or "{}")["priority"]["available"]
+        except (ValueError, TypeError, KeyError):
+            available = True
+        updates.append((bool(available), row["cve_id"]))
+    # Rows without a matching evaluation would be rescanned on every startup.
+    conn.execute("UPDATE scores SET priority_available=true WHERE priority_available IS NULL")
+    if updates:
+        conn.executemany("UPDATE scores SET priority_available=? WHERE cve_id=?", updates)
+    conn.commit()
+
+
 def _init_db_once(isolation):
     lock_key = f"vulnradar.init_db.{schema_name(isolation)}"
     conn = get_db(isolation)
@@ -355,6 +389,7 @@ def _init_db_once(isolation):
         if failures:
             raise RuntimeError("Schema incomplete: " + "; ".join(failures))
         _ensure_check_constraints(conn)
+        _backfill_priority_available(conn)
         return isolation
     finally:
         try:

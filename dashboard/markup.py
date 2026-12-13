@@ -1,7 +1,9 @@
 """HTML for the three screens, aligned with the UI specs + mockups."""
 from __future__ import annotations
 
+import base64
 from datetime import datetime
+import hashlib
 from html import escape
 import math
 import os
@@ -450,30 +452,8 @@ table.mini tr:hover td { background: rgba(255,255,255,.03); }
 """
 
 
-def document(body: str, *, refresh: int | None = None, track: bool | None = None) -> str:
-    meta = f'<meta http-equiv="refresh" content="{int(refresh)}">' if refresh else ""
-    # Auto-refresh views (/soc reloads every 8s) count every reload as
-    # a visit and eat half the Umami metrics: they are not tracked.
-    if track is None:
-        track = refresh is None
-    analytics_host = os.environ.get("ANALYTICS_HOST", "").strip()
-    analytics_website_id = os.environ.get("ANALYTICS_WEBSITE_ID", "").strip()
-    analytics = (
-        f'<script defer src="https://{analytics_host}/script.js" '
-        f'data-website-id="{analytics_website_id}"></script>'
-        if track and analytics_host and analytics_website_id else ""
-    )
-    return (
-        "<!DOCTYPE html><html lang='en'><head>"
-        '<meta charset="utf-8">'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">'
-        f"{meta}"
-        "<title>VulnRadar — Hype vs Reality</title>"
-        '<link rel="preconnect" href="https://fonts.googleapis.com">'
-        '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">'
-        f"{analytics}"
-        f"<style>{PAGE_CSS}</style></head><body>{body}"
-        "<script>(function(){"
+PAGE_SCRIPT = (
+    "(function(){"
         "var pi=document.getElementById('product-filter'),pl=document.getElementById('product-list');"
         "if(pi&&pl){var t=null,last='';"
         "pi.addEventListener('input',function(){var q=pi.value.trim();"
@@ -502,7 +482,40 @@ def document(body: str, *, refresh: int | None = None, track: bool | None = None
         "tip.style.left=x+'px';tip.style.top=y+'px';});"
         "wrap.addEventListener('pointerout',function(e){if(!wrap.contains(e.relatedTarget))tip.hidden=true;});"
         "});"
-        "})();</script>"
+    "})();"
+)
+
+
+def inline_script_hash() -> str:
+    """CSP hash of `PAGE_SCRIPT`, so the page runs without `'unsafe-inline'` for scripts."""
+    digest = hashlib.sha256(PAGE_SCRIPT.encode("utf-8")).digest()
+    return "sha256-" + base64.b64encode(digest).decode()
+
+
+def document(body: str, *, refresh: int | None = None, track: bool | None = None) -> str:
+    meta = f'<meta http-equiv="refresh" content="{int(refresh)}">' if refresh else ""
+    # Auto-refresh views (/soc reloads every 8s) count every reload as
+    # a visit and eat half the Umami metrics: they are not tracked.
+    if track is None:
+        track = refresh is None
+    analytics_host = os.environ.get("ANALYTICS_HOST", "").strip()
+    analytics_website_id = os.environ.get("ANALYTICS_WEBSITE_ID", "").strip()
+    analytics = (
+        f'<script defer src="https://{analytics_host}/script.js" '
+        f'data-website-id="{analytics_website_id}"></script>'
+        if track and analytics_host and analytics_website_id else ""
+    )
+    return (
+        "<!DOCTYPE html><html lang='en'><head>"
+        '<meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        f"{meta}"
+        "<title>VulnRadar — Hype vs Reality</title>"
+        '<link rel="preconnect" href="https://fonts.googleapis.com">'
+        '<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">'
+        f"{analytics}"
+        f"<style>{PAGE_CSS}</style></head><body>{body}"
+        f"<script>{PAGE_SCRIPT}</script>"
         "</body></html>"
     )
 

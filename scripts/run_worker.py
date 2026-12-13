@@ -128,12 +128,23 @@ def run_cycle() -> dict:
 
         return alert()
 
+    def do_prune():
+        from core.db import get_db as connect
+        from core.retention import prune
+
+        conn = connect()
+        try:
+            return prune(conn)
+        finally:
+            conn.close()
+
     try:
         summary["sync"] = _step("sync", "SYNC", do_sync)
         summary["enrich"] = _step("enrich", "ENRICH", do_enrich)
         summary["intel"] = _step("intel", "INTEL", do_intel)
         summary["score"] = _step("score", "SCORE", do_score)
         summary["alert"] = _step("alert", "ALERT", do_alert)
+        summary["prune"] = _step("worker", "PRUNE", do_prune)
         failed = [name for name, value in summary.items() if value is None or _has_errors(value)]
         if failed:
             _safe_log("worker", "CYCLE", "failed: " + ",".join(failed), "ERROR")

@@ -92,7 +92,7 @@ def evidence_assessment(signals: dict) -> dict:
         priority, reason = 4, 'Published PoC; attacks unconfirmed'
     else:
         priority, reason = 5, 'Insufficient exploitation evidence; review source coverage'
-    return {'state': state, 'reality': sum(points for _, points in components),
+    return {'state': state, 'reality': math.fsum(points for _, points in components),
             'components': [{'label': label, 'points': points} for label, points in components],
             'priority_band': priority, 'priority_reason': reason,
             'scale': 'Not quantified', 'rubric': 'v5-evidence-support'}
@@ -140,10 +140,13 @@ def priority_assessment(signals: dict) -> dict:
     missing=[]
     if cvss is None:missing.append({'key':'cvss','label':'Technical severity unavailable','max_points':impact_weight})
     if epss is None:missing.append({'key':'epss','label':'Fresh prediction unavailable','max_points':prediction_weight})
-    total=sum(c['points'] for c in components)
+    # fsum, not sum: Python 3.12 changed float summation (Neumaier), so plain
+    # `sum` gave 7.6499999 on 3.11 (the Docker image) and 7.65 on 3.12 for the
+    # same inputs, and the half-up rounding below split 7.6 / 7.7.
+    total=math.fsum(c['points'] for c in components)
     cap=10.0 if confirmed else 6.9
     lower=_round_priority(min(cap,total))
-    upper=_round_priority(min(cap,total+sum(m['max_points'] for m in missing)))
+    upper=_round_priority(min(cap,total+math.fsum(m['max_points'] for m in missing)))
     available=bool(confirmed or cvss is not None or epss is not None or state in ('public-poc','corroborated-exploit'))
     reason=('Recorded exploitation' if confirmed else 'Exploitation in attacks unconfirmed')
     reason+=f'; CVSS {cvss:g}' if cvss is not None else '; severity unavailable'

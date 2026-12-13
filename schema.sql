@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS reranked_urls (
     url TEXT PRIMARY KEY,
     reranked_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
+CREATE INDEX IF NOT EXISTS idx_reranked_urls_reranked_at ON reranked_urls(reranked_at);
 ALTER TABLE reranked_urls ADD COLUMN IF NOT EXISTS extractor_version TEXT;
 
 -- LLM work that failed (429, timeout, empty or cut reply) and waits for a retry
@@ -167,6 +168,7 @@ ALTER TABLE scores ADD COLUMN IF NOT EXISTS input_hash TEXT;
 ALTER TABLE scores ADD COLUMN IF NOT EXISTS exploitation_state TEXT DEFAULT 'unknown';
 ALTER TABLE scores ADD COLUMN IF NOT EXISTS completeness DOUBLE PRECISION;
 ALTER TABLE scores ADD COLUMN IF NOT EXISTS algorithm_version TEXT;
+ALTER TABLE scores ADD COLUMN IF NOT EXISTS priority_available BOOLEAN;
 
 CREATE TABLE IF NOT EXISTS soc_sessions (
     token_hash TEXT PRIMARY KEY,
@@ -202,6 +204,7 @@ CREATE TABLE IF NOT EXISTS score_evaluations (
     category TEXT NOT NULL,
     PRIMARY KEY(cve_id,input_hash)
 );
+CREATE INDEX IF NOT EXISTS idx_score_evaluations_evaluated_at ON score_evaluations(evaluated_at);
 
 CREATE INDEX IF NOT EXISTS idx_score_history_cve ON score_history(cve_id, captured_at);
 
