@@ -16,6 +16,7 @@ from agents import enrichment_agent as enrich
 from agents import alert_agent as alerts
 from core.db import get_db, init_db
 from core.evidence import run_source
+from core import retention
 from core.retention import prune
 from dashboard import markup, server
 from dashboard.server import DashboardHandler
@@ -284,3 +285,28 @@ def test_prune_keeps_current_evaluations_and_the_retention_window(conn):
     assert left == {"current", "newer-but-recent"}
     assert conn.execute("SELECT COUNT(*) FROM reranked_urls").fetchone()[0] == 0
     assert prune(conn) == {"score_evaluations": 0, "reranked_urls": 0, "source_runs": 0}
+
+
+def test_prune_deletes_in_batches(conn, monkeypatch):
+    # 5 stale rows, batches of 2: every row has to go, whatever the batch size.
+    at = datetime.now(timezone.utc) - timedelta(days=60)
+    _add_cve(conn, "CVE-2026-0002", input_hash="current")
+    conn.executemany(
+        "INSERT INTO score_evaluations (cve_id, input_hash, algorithm_version, evaluated_at,"
+        " input_snapshot, hype, reality, category) VALUES ('CVE-2026-0002', ?, 'v6', ?, '{}', 1, 1, 'Unknown')",
+        [(f"stale-{i}", at) for i in range(5)],
+    )
+    conn.commit()
+    monkeypatch.setattr(retention, "BATCH_SIZE", 2)
+    monkeypatch.setattr(retention, "BATCHES_PER_COMMIT", 2)
+
+    assert retention.prune(conn) == {"score_evaluations": 5, "reranked_urls": 0, "source_runs": 0}
+    assert conn.execute("SELECT COUNT(*) FROM score_evaluations").fetchone()[0] == 0
+
+
+def test_retention_days_default_and_env_override(monkeypatch):
+    # Production: 14.4M evaluation rows, 21 GB in 33 days. 90 days do not fit.
+    assert retention.retention_days()["score_evaluations"] == 14
+    monkeypatch.setenv("SCORE_EVALUATIONS_RETENTION_DAYS", "30 ")
+    monkeypatch.setenv("RERANKED_URLS_RETENTION_DAYS", "7")
+    assert retention.retention_days() == {"score_evaluations": 30, "reranked_urls": 7, "source_runs": 90}
