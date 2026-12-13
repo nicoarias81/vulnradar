@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from html import escape
 import math
+import os
 from urllib.parse import urlencode
 from core.labels import category_display
 
@@ -455,10 +456,12 @@ def document(body: str, *, refresh: int | None = None, track: bool | None = None
     # a visit and eat half the Umami metrics: they are not tracked.
     if track is None:
         track = refresh is None
+    analytics_host = os.environ.get("ANALYTICS_HOST", "").strip()
+    analytics_website_id = os.environ.get("ANALYTICS_WEBSITE_ID", "").strip()
     analytics = (
-        '<script defer src="https://analytics.example.com/script.js" '
-        'data-website-id="REDACTED_WEBSITE_ID"></script>'
-        if track else ""
+        f'<script defer src="https://{analytics_host}/script.js" '
+        f'data-website-id="{analytics_website_id}"></script>'
+        if track and analytics_host and analytics_website_id else ""
     )
     return (
         "<!DOCTYPE html><html lang='en'><head>"

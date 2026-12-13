@@ -430,4 +430,7 @@ reply for IPv4 loopback.
 
 ## License
 
-MIT.
+PolyForm Noncommercial License 1.0.0 — see [LICENSE](LICENSE). Commercial use
+requires a separate license from the copyright holder.
+
+Required Notice: Copyright (c) 2026 Nicolás Arias

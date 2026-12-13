@@ -11,6 +11,7 @@ data/
 .env
 deploy/.env.prod
 deploy/.env.prod.bak-*
+deploy/deploy.env
 deploy/VERSION
 .venv/
 venv/

@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Deploy VulnRadar to your ARM64 server over a Cloudflare Tunnel.
+# Deploy VulnRadar to your server over a Cloudflare Tunnel.
+#
+# Connection settings (environment or untracked deploy/deploy.env, gitignored):
+#   DEPLOY_HOST      user@host of the server (required)
+#   PUBLIC_URL       public https URL for the final checks (optional)
+#   CLOUDFLARED_BIN  path to cloudflared (default: cloudflared on PATH)
+#   DEPLOY_SSH_KEY   ssh identity (default: ~/.ssh/id_ed25519)
 #
 #   bash deploy/deploy.sh                   # deploy completo (exige tree limpio y deploy/ commiteado)
 #   bash deploy/deploy.sh --from-worktree    # deploya el working tree actual (sin commitear)
@@ -10,11 +16,18 @@
 # Code travels as a tarball (the server is NOT a git repo). `data/` and `deploy/.env.prod` are never overwritten.
 set -euo pipefail
 
-REMOTE_HOST=root@REDACTED_HOST
-REMOTE=/opt/vulnradar
-KEY="$HOME/.ssh/id_ed25519"
-CLOUDFLARED="C:/Program Files (x86)/cloudflared/cloudflared.exe"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Local, untracked connection settings (gitignored): deploy/deploy.env
+if [ -f "$REPO/deploy/deploy.env" ]; then . "$REPO/deploy/deploy.env"; fi
+
+if [ -z "${DEPLOY_HOST:-}" ]; then
+  echo "DEPLOY_HOST is not set: export DEPLOY_HOST=user@host or create deploy/deploy.env" >&2
+  exit 2
+fi
+REMOTE_HOST="$DEPLOY_HOST"
+REMOTE=/opt/vulnradar
+KEY="${DEPLOY_SSH_KEY:-$HOME/.ssh/id_ed25519}"
+CLOUDFLARED="${CLOUDFLARED_BIN:-cloudflared}"
 CRLF='s/\r$//'
 
 ALLOW_DIRTY=0
@@ -143,12 +156,17 @@ ssh_srv "
   echo -n 'worker last log    : '; docker logs --tail 3 vulnradar-worker-1 2>&1 | tr '\n' ' ' | cut -c1-200; echo
 "
 sleep 3
-# The Windows resolver can cache NXDOMAIN for a freshly created domain: force the edge IP.
-IP=$(nslookup vulnradar.munalabs.eu 1.1.1.1 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | grep -v '^1\.1\.1\.1$' | head -1 | tr -d '\r')
-if [ -n "${IP:-}" ]; then RES=(--resolve "vulnradar.munalabs.eu:443:$IP"); else RES=(); fi
-echo -n "public https       : "
-curl -s -m 25 ${RES[@]+"${RES[@]}"} -A "$UA" -o /dev/null -w '%{http_code} %{content_type}\n' https://vulnradar.munalabs.eu/
-echo -n "public /soc        : "
-curl -s -m 25 ${RES[@]+"${RES[@]}"} -A "$UA" -o /dev/null -w '%{http_code}\n' https://vulnradar.munalabs.eu/soc
-echo
+if [ -n "${PUBLIC_URL:-}" ]; then
+  # The Windows resolver can cache NXDOMAIN for a freshly created domain: force the edge IP.
+  PUB_HOST="${PUBLIC_URL#https://}"; PUB_HOST="${PUB_HOST%%/*}"
+  IP=$(nslookup "$PUB_HOST" 1.1.1.1 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | grep -v '^1\.1\.1\.1$' | head -1 | tr -d '\r')
+  if [ -n "${IP:-}" ]; then RES=(--resolve "$PUB_HOST:443:$IP"); else RES=(); fi
+  echo -n "public https       : "
+  curl -s -m 25 ${RES[@]+"${RES[@]}"} -A "$UA" -o /dev/null -w '%{http_code} %{content_type}\n' "$PUBLIC_URL/"
+  echo -n "public /soc        : "
+  curl -s -m 25 ${RES[@]+"${RES[@]}"} -A "$UA" -o /dev/null -w '%{http_code}\n' "$PUBLIC_URL/soc"
+  echo
+else
+  echo "public checks: skipped (set PUBLIC_URL in deploy/deploy.env to enable them)"
+fi
 echo "done. logs: ssh ... 'docker logs -f vulnradar-worker-1'"

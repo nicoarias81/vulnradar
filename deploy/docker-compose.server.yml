@@ -1,4 +1,4 @@
-# Production — your ARM64 server, reachable only through the Cloudflare Tunnel.
+# Production — your server, reachable only through the Cloudflare Tunnel.
 #
 #   bash deploy/deploy.sh        (blue-green: brings up the idle slot and moves traffic)
 #

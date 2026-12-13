@@ -240,8 +240,8 @@ def load_llm_config(
 def _timeout(cfg: "LlmConfig") -> tuple[float, float]:
     """(connect, read). Un host inalcanzable debe fallar en segundos, no en 60 s.
 
-    Medido el 11-nov-2026 en prod: el gateway (127.0.0.1:4000) es una IP de la
-    LAN de desarrollo, inruteable desde Hetzner. Con un unico timeout de 60 s,
+    Medido en prod: el gateway puede apuntar a una IP de la LAN de desarrollo,
+    inalcanzable desde el servidor público. Con un unico timeout de 60 s,
     cada llamada esperaba el minuto completo antes de fallar y el enrich gastaba
     dos timeouts por ciclo sin producir nada.
     """

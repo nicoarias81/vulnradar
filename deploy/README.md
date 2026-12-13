@@ -34,6 +34,21 @@ build, and `--skip-cloudflare` to omit tunnel/DNS reconciliation. The A/B helper
 still builds its candidate during promotion. The mirror and env file are
 persistent server data and must not be overwritten by source transfer.
 
+`deploy/deploy.sh` reads its connection settings from the environment or from an
+untracked, gitignored `deploy/deploy.env`:
+
+- `DEPLOY_HOST` — `user@host` of the server (required).
+- `PUBLIC_URL` — public https URL used by the final checks (optional; skipped
+  when empty).
+- `CLOUDFLARED_BIN` — path to `cloudflared` (default: `cloudflared` on PATH).
+- `DEPLOY_SSH_KEY` — SSH identity (default: `~/.ssh/id_ed25519`).
+
+Analytics (Umami-compatible) is opt-in: set `ANALYTICS_HOST` and
+`ANALYTICS_WEBSITE_ID` in `deploy/.env.prod` on the server. Without them no
+snippet is injected. If the server shares a LiteLLM virtual key with another
+app, run the bootstrap with `LLM_KEY_SOURCE_ENV=/path/to/that-app.env` to copy
+it into `.env.prod` (it is never printed).
+
 Local A/B commands use `scripts/ab.sh`; `deploy/deploy.sh` supplies production
 paths and configuration. Local proxy is port 8500; production proxy is 8501.
 

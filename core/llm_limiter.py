@@ -17,7 +17,7 @@ are taken with `pg_try_advisory_lock` in a polling loop with a deadline: there
 is no blocking wait inside Postgres, so this cannot deadlock.
 
 Limit: the cap only covers clients of this repo. Other apps sharing the same
-upstream account (llm-gateway, on 17-nov-2026) count against NaN's limit too.
+upstream account count against the same limit too.
 
 Env:
     LLM_MAX_CONCURRENCY    slots (default 5)

@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Bootstrap on the server (your-server). Idempotent: it overwrites nothing that exists.
+# Bootstrap on the server. Idempotent: it overwrites nothing that exists.
 # Runs ON the server:   ssh ... 'bash /opt/vulnradar/deploy/bootstrap-server.sh'
 set -euo pipefail
 
 APP=/opt/vulnradar
 ENV_PROD="$APP/deploy/.env.prod"
-LLM_KEY_SOURCE_ENV=/opt/llm-gateway/deploy/.env.prod
+# Optional: another app's env file on this server, to copy a shared LiteLLM
+# virtual key from (AI_API_KEY=...). Never printed. Empty = skip.
+LLM_KEY_SOURCE_ENV="${LLM_KEY_SOURCE_ENV:-}"
 
 mkdir -p "$APP/data"
 
@@ -23,7 +25,7 @@ else
 
 # Shared LiteLLM virtual key: copied server-side, never printed.
   LITELLM_KEY=""
-  if [ -f "$LLM_KEY_SOURCE_ENV" ]; then
+  if [ -n "$LLM_KEY_SOURCE_ENV" ] && [ -f "$LLM_KEY_SOURCE_ENV" ]; then
     LITELLM_KEY="$(awk -F= '/^AI_API_KEY=/{sub(/^AI_API_KEY=/,""); print; exit}' "$LLM_KEY_SOURCE_ENV" | tr -d '\r')"
   fi
 
