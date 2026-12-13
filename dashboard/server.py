@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
 import time
+from collections import deque
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dashboard import auth
+from dashboard import auth, markup
 from dashboard.data import find_cve_id, search_products
 from dashboard.markup import login_html
 from dashboard.screens import agents, detail, overview
@@ -47,6 +49,8 @@ _HTML_TTL = 60.0
 _HTML_MAX_ENTRIES = 32
 _HTML_MAX_BYTES = 2 * 1024 * 1024
 _HTML_LOCK = threading.Lock()
+# URL -> event set when the thread that is rendering it finishes.
+_HTML_RENDERING: dict[str, threading.Event] = {}
 
 
 def cached_html(key: str, producer) -> str:
@@ -55,13 +59,103 @@ def cached_html(key: str, producer) -> str:
         hit = _HTML_CACHE.get(key)
     if hit and now - hit[0] < _HTML_TTL:
         return hit[1]
-    html = producer()
-    if len(html) <= _HTML_MAX_BYTES:  # `?all=1` can generate MBs: it is not cached
+    # Single flight: the home page costs seconds of SQL, and every request that
+    # arrived while it was being rendered used to run the same SQL in parallel.
+    # Others wait for the one render; if that render is not cacheable
+    # (`?all=1`), they render on their own instead of queueing behind each other.
+    with _HTML_LOCK:
+        inflight = _HTML_RENDERING.get(key)
+        owner = inflight is None
+        if owner:
+            inflight = _HTML_RENDERING[key] = threading.Event()
+    if not owner:
+        inflight.wait(timeout=30)
         with _HTML_LOCK:
-            if len(_HTML_CACHE) >= _HTML_MAX_ENTRIES:
-                _HTML_CACHE.clear()
-            _HTML_CACHE[key] = (now, html)
-    return html
+            hit = _HTML_CACHE.get(key)
+        if hit and time.monotonic() - hit[0] < _HTML_TTL:
+            return hit[1]
+        return producer()
+    try:
+        html = producer()
+        if len(html) <= _HTML_MAX_BYTES:  # `?all=1` can generate MBs: it is not cached
+            with _HTML_LOCK:
+                if len(_HTML_CACHE) >= _HTML_MAX_ENTRIES:
+                    _HTML_CACHE.clear()
+                _HTML_CACHE[key] = (time.monotonic(), html)
+        return html
+    finally:
+        with _HTML_LOCK:
+            _HTML_RENDERING.pop(key, None)
+        inflight.set()
+
+
+# Headers sent with every response. The CSP allows the one inline script of the
+# page (by hash) plus the optional analytics host; everything else must be same-origin.
+_SECURITY_HEADERS = (
+    ("X-Content-Type-Options", "nosniff"),
+    ("X-Frame-Options", "DENY"),
+    ("Referrer-Policy", "no-referrer"),
+)
+
+
+def content_security_policy() -> str:
+    directives = [
+        "default-src 'self'",
+        "script-src 'self' '" + markup.inline_script_hash() + "'",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src https://fonts.gstatic.com",
+        "img-src 'self' data: https:",
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "frame-ancestors 'none'",
+        "form-action 'self'",
+    ]
+    host = (os.environ.get("ANALYTICS_HOST") or "").strip()
+    if host:
+        directives[1] += f" https://{host}"
+        directives[5] += f" https://{host}"
+    return "; ".join(directives) + ";"
+
+
+class _LoginLimiter:
+    """Failed SOC logins per client IP: `limit` in `window` seconds, in memory.
+
+    The dashboard only listens behind Caddy (ports bound to 127.0.0.1), which
+    sets X-Forwarded-For, so a client cannot pick its own key by spoofing it.
+    """
+
+    def __init__(self, *, limit: int = 10, window: float = 300.0, clock=time.monotonic):
+        self.limit = limit
+        self.window = window
+        self._clock = clock
+        self._failures: dict[str, deque] = {}
+        self._lock = threading.Lock()
+
+    def _recent(self, now: float, failures: deque) -> deque:
+        while failures and now - failures[0] >= self.window:
+            failures.popleft()
+        return failures
+
+    def blocked(self, key: str) -> bool:
+        now = self._clock()
+        with self._lock:
+            failures = self._failures.get(key)
+            return bool(failures) and len(self._recent(now, failures)) >= self.limit
+
+    def record_failure(self, key: str) -> None:
+        now = self._clock()
+        with self._lock:
+            if len(self._failures) >= 10000 and key not in self._failures:
+                self._failures.clear()
+            self._failures.setdefault(key, deque()).append(now)
+
+    def reset(self, key: str) -> None:
+        with self._lock:
+            self._failures.pop(key, None)
+
+
+_LOGIN_LIMITER = _LoginLimiter()
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -134,14 +228,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
         user = (fields.get("user") or [""])[-1]
         password = (fields.get("password") or [""])[-1]
         if auth.check(user, password):
+            _LOGIN_LIMITER.reset(self._client_ip())
             self._redirect("/soc", extra_headers=[("Set-Cookie", auth.cookie_header())])
             return
         if not auth.configured():
             error = "SOC panel not configured: set SOC_PASSWORD."
+        elif _LOGIN_LIMITER.blocked(self._client_ip()):
+            self._send(429, b"Too many failed logins. Try again later.", "text/plain; charset=utf-8")
+            return
         else:
             error = "Invalid username or password."
+        _LOGIN_LIMITER.record_failure(self._client_ip())
         html = login_html(error=error)
         self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+
+    def _client_ip(self) -> str:
+        # Caddy sets X-Forwarded-For; without a proxy it is the socket peer.
+        forwarded = (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+        return forwarded or self.client_address[0]
 
     def _health_data(self) -> None:
         """Freshness probe: 503 when the catalog stopped moving.
@@ -168,7 +272,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             finally:
                 conn.close()
         except Exception as exc:  # DB down is its own failure, reported as such
-            self._send(503, json.dumps({"status": "database-unavailable", "error": str(exc)[:200]}).encode(), "application/json")
+            # The endpoint is public: the exception text can carry the DSN or table names.
+            payload = {"status": "database-unavailable", "error": type(exc).__name__}
+            self._send(503, json.dumps(payload).encode(), "application/json")
             return
         age = float(row["age"]) if row and row["age"] is not None else None
         stale = age is None or age > stale_after
@@ -212,6 +318,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        for name, value in _SECURITY_HEADERS:
+            self.send_header(name, value)
+        if content_type.startswith("text/html"):
+            self.send_header("Content-Security-Policy", content_security_policy())
+        if self.headers.get("X-Forwarded-Proto", "") == "https":
+            # Only meaningful over TLS: browsers ignore HSTS received over HTTP.
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -220,6 +333,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_response(303)
         self.send_header("Location", location)
         for name, value in extra_headers or []:
+            self.send_header(name, value)
+        for name, value in _SECURITY_HEADERS:
             self.send_header(name, value)
         self.send_header("Content-Length", "0")
         self.end_headers()
