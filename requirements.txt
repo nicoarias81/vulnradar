@@ -1,11 +1,13 @@
 # Dependencias para Humo vs Miedo
+#
+# Rangos de compatibilidad. Las versiones exactas que se despliegan están en
+# `requirements.lock` (resuelto para Linux / Python 3.11, la imagen del Dockerfile);
+# el instalador usa ese archivo. Para actualizar:
+#   uv pip compile requirements.txt --python-version 3.11 --python-platform linux --generate-hashes -o requirements.lock
 
 requests>=2.31.0
 feedparser>=6.0.10
 PyYAML>=6.0
-streamlit>=1.28.0
-pandas>=2.0.0
-plotly>=5.17.0
 python-dotenv>=1.0.0
 
 # Tests

@@ -80,7 +80,6 @@ python -m core.db
 python scripts/run_worker.py          # autonomous loop
 # or a single cycle: python scripts/run_worker.py --once
 python scripts/run_dashboard.py
-# Alternative legacy UI: streamlit run dashboard/app.py
 ```
 
 The `make sync` / `make enrich` / `make score` targets still exist for debugging.
@@ -279,6 +278,7 @@ vulnradar/
 ├── README.md
 ├── ARCHITECTURE.md
 ├── requirements.txt
+├── requirements.lock    # exact versions + hashes used by the Docker image
 ├── docker-compose.yml
 ├── .env.example
 ├── schema.sql
@@ -309,8 +309,8 @@ vulnradar/
     ├── data.py             # load + filters (no Streamlit)
     ├── markup.py           # home, detail and SOC panel HTML
     ├── server.py           # HTTP server on 8501
-    ├── theme.py            # tokens and visual components
-    └── app.py              # Streamlit view (alternative)
+    ├── theme.py            # colors and category labels
+    └── app.py              # `python -m dashboard.app`: same server
 ```
 
 ## Scoring v6: threat priority, separate evidence confidence
