@@ -910,7 +910,10 @@ def fetch_via_reader(url, *, timeout=60):
         response.raise_for_status()
         text = response.text
         start = text.find("<")
-        return text[start:] if start > 0 else None
+        if start <= 0:  # the reader answers 200 with a plain-text error page
+            print(f"RSS {url}: reader returned no XML ({text[:80]!r})")
+            return None
+        return text[start:]
     except Exception as exc:
         print(f"RSS {url}: reader failed ({type(exc).__name__}: {exc})")
         return None
