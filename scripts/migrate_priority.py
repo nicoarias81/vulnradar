@@ -40,7 +40,9 @@ def publish(conn,schema):
         conn.execute(f'''INSERT INTO {qualified}.score_evaluations
             (cve_id,input_hash,algorithm_version,evaluated_at,input_snapshot,hype,reality,category)
             SELECT cve_id,input_hash,algorithm_version,evaluated_at,input_snapshot,hype,reality,category
-            FROM pg_temp.score_evaluations ON CONFLICT(cve_id,input_hash) DO NOTHING''')
+            FROM pg_temp.score_evaluations ON CONFLICT(cve_id) DO UPDATE SET input_hash=excluded.input_hash,
+            algorithm_version=excluded.algorithm_version,evaluated_at=excluded.evaluated_at,input_snapshot=excluded.input_snapshot,
+            hype=excluded.hype,reality=excluded.reality,category=excluded.category''')
         conn.execute(f'''INSERT INTO {qualified}.score_history
             (cve_id,hype,reality,category,captured_at,algorithm_version,input_snapshot,input_hash,exploitation_state)
             SELECT h.cve_id,h.hype,h.reality,h.category,h.captured_at,h.algorithm_version,h.input_snapshot,h.input_hash,h.exploitation_state

@@ -124,7 +124,10 @@ def test_input_changes_are_auditable_when_rounded_score_does_not_change(database
     scoring.score_all(conn)
     fresh_epss(conn,0.00002)
     scoring.score_all(conn)
-    assert conn.execute('SELECT count(*) FROM score_evaluations WHERE cve_id=?',(CVE,)).fetchone()[0]==2
+    # One evaluation per CVE: the second pass replaced the first one, so the
+    # snapshot always matches the hash in `scores`.
+    assert conn.execute('SELECT count(*) FROM score_evaluations WHERE cve_id=?',(CVE,)).fetchone()[0]==1
+    assert conn.execute('SELECT count(*) FROM score_evaluations e JOIN scores s ON s.cve_id=e.cve_id AND s.input_hash=e.input_hash WHERE e.cve_id=?',(CVE,)).fetchone()[0]==1
     assert conn.execute('SELECT count(*) FROM score_history WHERE cve_id=?',(CVE,)).fetchone()[0]==1
 
 

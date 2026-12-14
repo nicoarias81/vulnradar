@@ -202,9 +202,11 @@ CREATE TABLE IF NOT EXISTS score_evaluations (
     hype DOUBLE PRECISION NOT NULL,
     reality DOUBLE PRECISION NOT NULL,
     category TEXT NOT NULL,
-    PRIMARY KEY(cve_id,input_hash)
+    -- One row per CVE: the snapshot behind the current score. A rescore replaces
+    -- it. Keeping one per input hash wrote ~435k rows (650 MB) a day, because
+    -- the daily EPSS refresh changes the hash of nearly every CVE.
+    PRIMARY KEY(cve_id)
 );
-CREATE INDEX IF NOT EXISTS idx_score_evaluations_evaluated_at ON score_evaluations(evaluated_at);
 
 CREATE INDEX IF NOT EXISTS idx_score_history_cve ON score_history(cve_id, captured_at);
 
