@@ -4,22 +4,23 @@ The worker calls `prune` once per cycle. With the indexes below the deletes are
 cheap when there is nothing to remove, and they run in batches so the first run
 on a large table does not hold one long transaction.
 
-- `score_evaluations`: one row per (CVE, input hash). Every rescore adds one and
-  nothing ever deleted them. In production this was the whole database: 14.4M
-  rows, 21 GB, in 33 days (~435k rows and ~650 MB per day, measured 2026-12-13),
-  and it filled the server disk. Only the row matching the current
-  `scores.input_hash` is read (dashboard detail, scoring cache), so older rows
-  are kept for their window and then dropped; losing a cache row only costs one
-  rescore if those exact inputs ever come back. `score_history` is the real time
-  series and is never pruned here.
 - `reranked_urls`: the "already reranked" cache for feed entries. Feeds rotate,
   so URLs older than their window never come back.
 - `source_runs`: per-source run log.
 
+`score_evaluations` is not here any more. It used to keep one row per (CVE,
+input hash): every rescore added one and nothing deleted them, which made it
+the whole database (14.4M rows, 21 GB in 33 days, ~650 MB per day, measured
+2026-12-13) and filled the server disk. A time window only capped it at
+14 days of growth. Since one row per CVE is kept and a rescore replaces it
+(`core.db._one_evaluation_per_cve`), the table has a fixed size.
+
+`score_history` is the time series and is never pruned here.
+
 Days per table can be overridden with `<TABLE>_RETENTION_DAYS` (for example
-`SCORE_EVALUATIONS_RETENTION_DAYS=30`). Deleting marks space reusable inside the
-table file but does not shrink it; `VACUUM FULL score_evaluations` returns it to
-the disk, once, after a large first prune.
+`RERANKED_URLS_RETENTION_DAYS=7`). Deleting marks space reusable inside the
+table but does not shrink it; `VACUUM FULL <table>` returns it to the disk, once,
+after a large first prune.
 """
 
 from __future__ import annotations
@@ -28,7 +29,6 @@ import os
 from datetime import datetime, timedelta, timezone
 
 RETENTION_DAYS = {
-    "score_evaluations": 14,
     "reranked_urls": 30,
     "source_runs": 90,
 }
@@ -37,11 +37,10 @@ BATCHES_PER_COMMIT = 40
 
 # Candidates per table: an index scan on the timestamp column, oldest first,
 # with no join. The planner will not use that index once an anti-join against
-# `scores` is in the same statement (it prefers the primary key and materialises
-# the whole `scores` index for every batch), which made a batch take about a
-# second on 14M rows instead of a few milliseconds.
+# another table is in the same statement (it prefers the primary key and
+# materialises the whole other index for every batch), which made a batch take
+# about a second on 14M rows instead of a few milliseconds.
 CANDIDATE_SELECTS = {
-    "score_evaluations": "SELECT ctid FROM score_evaluations WHERE evaluated_at < ? LIMIT ?",
     "reranked_urls": "SELECT ctid FROM reranked_urls WHERE reranked_at < ? LIMIT ?",
     "source_runs": "SELECT ctid FROM source_runs WHERE checked_at < ? LIMIT ?",
 }
@@ -50,12 +49,6 @@ CANDIDATE_SELECTS = {
 # into a newer row between the two statements cannot delete that row. Only
 # VACUUM FULL moves rows, and it takes an exclusive lock while it does.
 DELETE_CONDITIONS = {
-    "score_evaluations": """
-        se.evaluated_at < ?
-        AND NOT EXISTS (
-            SELECT 1 FROM scores s WHERE s.cve_id = se.cve_id AND s.input_hash = se.input_hash
-        )
-    """,
     "reranked_urls": "t.reranked_at < ?",
     "source_runs": "t.checked_at < ?",
 }
@@ -74,8 +67,7 @@ def retention_days(environ=None) -> dict:
 
 def _prune_table(conn, table, cutoff) -> int:
     select = CANDIDATE_SELECTS[table]
-    alias = "se" if table == "score_evaluations" else "t"
-    delete = f"DELETE FROM {table} {alias} WHERE {alias}.ctid = ANY(?::tid[]) AND {DELETE_CONDITIONS[table]}"
+    delete = f"DELETE FROM {table} t WHERE t.ctid = ANY(?::tid[]) AND {DELETE_CONDITIONS[table]}"
     deleted, batches = 0, 0
     while True:
         rows = conn.execute(select, (cutoff, BATCH_SIZE)).fetchall()
@@ -83,15 +75,11 @@ def _prune_table(conn, table, cutoff) -> int:
             break
         # psycopg returns ctid as text like "(0,12)".
         ctids = "{" + ",".join(f'"{row[0]}"' for row in rows) + "}"
-        removed = max(conn.execute(delete, (ctids, cutoff)).rowcount, 0)
-        deleted += removed
+        deleted += max(conn.execute(delete, (ctids, cutoff)).rowcount, 0)
         batches += 1
         if batches % BATCHES_PER_COMMIT == 0:
             conn.commit()
-        # Fewer removed than selected: only rows that must stay (the current
-        # evaluation) are left in that part of the index. Stop; the next cycle
-        # looks again.
-        if removed < BATCH_SIZE:
+        if len(rows) < BATCH_SIZE:
             break
     return deleted
 

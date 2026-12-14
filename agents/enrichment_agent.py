@@ -49,6 +49,12 @@ GITHUB_SEARCH_URL = "https://api.github.com/search/repositories"
 SOURCES_PATH = REPO_ROOT / "config" / "sources.yaml"
 
 USER_AGENT = "vulnradar/0.3 (+https://github.com/nicoarias81/vulnradar)"
+# Cloudflare answers 403 to every non-browser client of these feeds: curl and
+# Python, any User-Agent, from a home line and from the server (2026-12-14).
+# A reader proxy renders the page in a browser and returns its content with a
+# few header lines in front of the XML.
+READER_FEEDS = {"https://www.horizon3.ai/feed/"}
+READER_PREFIX = "https://r.jina.ai/"
 DEFAULT_POC_QUERY = "{cve_id}"
 # Corroboration thresholds for a public PoC: below these a repo is a name grab
 # (squatters publish CVE-XXXX-NNNNN repos within hours of disclosure).
@@ -303,7 +309,9 @@ def upsert_epss(conn, rows, *, score_date=None, model_version=None) -> int:
 def load_kev(conn) -> int:
     last_error = None
     configured = (load_sources_config().get('kev') or {}).get('url') or KEV_URL
-    for url in dict.fromkeys((configured, KEV_MIRROR_URL)):
+    # The mirror goes first: cisa.gov answers 403 to the server on every request
+    # (measured 2026-12-14, with and without a browser User-Agent).
+    for url in dict.fromkeys((KEV_MIRROR_URL, configured, KEV_URL)):
         print(f"Downloading CISA KEV from {url}...")
         try:
             response = requests.get(url, timeout=60)
@@ -895,6 +903,19 @@ def mentions_from_rerank(entries, reranked) -> list:
     return mentions
 
 
+def fetch_via_reader(url, *, timeout=60):
+    """Content of a feed behind a bot wall, or None when the reader fails."""
+    try:
+        response = requests.get(READER_PREFIX + url, timeout=timeout, headers={"User-Agent": USER_AGENT})
+        response.raise_for_status()
+        text = response.text
+        start = text.find("<")
+        return text[start:] if start > 0 else None
+    except Exception as exc:
+        print(f"RSS {url}: reader failed ({type(exc).__name__}: {exc})")
+        return None
+
+
 def load_rss(conn, feeds, *, session=None, timeout=30, rerank=False,
              config=None, completer=None, regex_feeds=None) -> dict:
     """Downloads the feeds and accumulates mentions. A dead feed does not cut the rest.
@@ -913,14 +934,20 @@ def load_rss(conn, feeds, *, session=None, timeout=30, rerank=False,
     nuevas: dict = {}
     seen_urls: set = set()
     for url in dict.fromkeys([*(feeds or []), *(regex_feeds or [])]):
+        via_reader = False
         try:
             response = http.get(url, timeout=timeout, headers={"User-Agent": USER_AGENT})
             response.raise_for_status()
             content = getattr(response, "content", None) or response.text
         except Exception as exc:
-            print(f"RSS {url}: {exc}")
-            record_run(conn, 'feed:' + url, 'ERROR', {'error':type(exc).__name__})
-            continue
+            content = None
+            if url in READER_FEEDS and getattr(getattr(exc, "response", None), "status_code", None) == 403:
+                content = fetch_via_reader(url)
+                via_reader = content is not None
+            if content is None:
+                print(f"RSS {url}: {exc}")
+                record_run(conn, 'feed:' + url, 'ERROR', {'error':type(exc).__name__})
+                continue
         entries = parse_feed(content, source=_host(url))
         if rerank and url not in regex_set and llm_available():
             seen_urls.update(e.get("url") for e in entries if e.get("url"))
@@ -941,7 +968,8 @@ def load_rss(conn, feeds, *, session=None, timeout=30, rerank=False,
             # the upsert takes care of the rest.
             mentions = collect_mentions(entries[:REGEX_MAX_ENTRIES])
         _store_mentions(conn, url, mentions, regex_set, nuevas)
-        record_run(conn, 'feed:' + url, 'SUCCESS', {'entries':len(entries),'mentions':len(mentions),'kind':'advisory' if url in regex_set else 'press'})
+        record_run(conn, 'feed:' + url, 'SUCCESS', {'entries':len(entries),'mentions':len(mentions),'kind':'advisory' if url in regex_set else 'press',
+            **({'via': 'reader'} if via_reader else {})})
     if rerank and llm_available():
         _drain_rerank_queue(conn, seen_urls, regex_set, nuevas, config=config, completer=completer)
     return nuevas

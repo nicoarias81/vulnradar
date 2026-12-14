@@ -363,6 +363,43 @@ def _backfill_priority_available(conn) -> None:
     conn.commit()
 
 
+def _one_evaluation_per_cve(conn) -> None:
+    """Older databases kept one evaluation per (CVE, input hash).
+
+    They become one per CVE: for each CVE the row matching the current
+    `scores.input_hash` stays, or the newest one when none matches. Then the
+    primary key is rebuilt. Idempotent: on a database already migrated this is
+    one catalog query.
+    """
+    conn.rollback()
+    key = conn.execute(
+        """
+        SELECT array_agg(a.attname ORDER BY array_position(i.conkey, a.attnum))
+        FROM pg_constraint i JOIN pg_attribute a ON a.attrelid=i.conrelid AND a.attnum=ANY(i.conkey)
+        WHERE i.conrelid='score_evaluations'::regclass AND i.contype='p'
+        """
+    ).fetchone()[0]
+    if list(key or ()) == ["cve_id"]:
+        return
+    conn.execute(
+        """
+        DELETE FROM score_evaluations a USING score_evaluations b, scores s
+        WHERE a.cve_id=b.cve_id AND b.cve_id=s.cve_id AND b.input_hash=s.input_hash
+          AND a.input_hash<>b.input_hash
+        """
+    )
+    conn.execute(
+        """
+        DELETE FROM score_evaluations a USING score_evaluations b
+        WHERE a.cve_id=b.cve_id AND (a.evaluated_at, a.input_hash) < (b.evaluated_at, b.input_hash)
+        """
+    )
+    conn.execute("DROP INDEX IF EXISTS idx_score_evaluations_evaluated_at")
+    conn.execute("ALTER TABLE score_evaluations DROP CONSTRAINT score_evaluations_pkey")
+    conn.execute("ALTER TABLE score_evaluations ADD PRIMARY KEY (cve_id)")
+    conn.commit()
+
+
 def _init_db_once(isolation):
     lock_key = f"vulnradar.init_db.{schema_name(isolation)}"
     conn = get_db(isolation)
@@ -389,6 +426,7 @@ def _init_db_once(isolation):
         if failures:
             raise RuntimeError("Schema incomplete: " + "; ".join(failures))
         _ensure_check_constraints(conn)
+        _one_evaluation_per_cve(conn)
         _backfill_priority_available(conn)
         return isolation
     finally:

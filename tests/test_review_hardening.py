@@ -262,51 +262,155 @@ def test_epss_is_not_rewritten_again_for_the_same_score_date(conn, monkeypatch):
 
 # --- retention ------------------------------------------------------------------
 
-def test_prune_keeps_current_evaluations_and_the_retention_window(conn):
+def test_prune_keeps_rows_inside_the_window(conn):
     now = datetime.now(timezone.utc)
     old, recent = now - timedelta(days=120), now - timedelta(days=10)
-    _add_cve(conn, "CVE-2026-0001", input_hash="current")
-    # Same CVE: the current evaluation is kept whatever its age, the old one goes.
-    for input_hash, at in (("current", old), ("stale", old), ("newer-but-recent", recent)):
-        conn.execute(
-            "INSERT INTO score_evaluations (cve_id, input_hash, algorithm_version, evaluated_at,"
-            " input_snapshot, hype, reality, category) VALUES ('CVE-2026-0001', ?, 'v6', ?, '{}', 1, 1, 'Unknown')",
-            (input_hash, at),
-        )
     conn.execute(
-        "INSERT INTO reranked_urls (url, reranked_at) VALUES ('https://old.test/a', ?)", (old,)
+        "INSERT INTO reranked_urls (url, reranked_at) VALUES ('https://old.test/a', ?), ('https://new.test/a', ?)",
+        (old, recent),
+    )
+    conn.execute(
+        "INSERT INTO source_runs (source, status, checked_at) VALUES (?, 'SUCCESS', ?)",
+        ('feed:x', now - timedelta(days=30)),
     )
     conn.commit()
 
-    deleted = prune(conn)
-
-    assert deleted == {"score_evaluations": 1, "reranked_urls": 1, "source_runs": 0}
-    left = {row["input_hash"] for row in conn.execute("SELECT input_hash FROM score_evaluations")}
-    assert left == {"current", "newer-but-recent"}
-    assert conn.execute("SELECT COUNT(*) FROM reranked_urls").fetchone()[0] == 0
-    assert prune(conn) == {"score_evaluations": 0, "reranked_urls": 0, "source_runs": 0}
+    assert prune(conn) == {"reranked_urls": 1, "source_runs": 0}
+    assert conn.execute("SELECT COUNT(*) FROM reranked_urls WHERE url='https://new.test/a'").fetchone()[0] == 1
+    assert prune(conn) == {"reranked_urls": 0, "source_runs": 0}
 
 
 def test_prune_deletes_in_batches(conn, monkeypatch):
     # 5 stale rows, batches of 2: every row has to go, whatever the batch size.
     at = datetime.now(timezone.utc) - timedelta(days=60)
-    _add_cve(conn, "CVE-2026-0002", input_hash="current")
     conn.executemany(
-        "INSERT INTO score_evaluations (cve_id, input_hash, algorithm_version, evaluated_at,"
-        " input_snapshot, hype, reality, category) VALUES ('CVE-2026-0002', ?, 'v6', ?, '{}', 1, 1, 'Unknown')",
-        [(f"stale-{i}", at) for i in range(5)],
+        "INSERT INTO reranked_urls (url, reranked_at) VALUES (?, ?)", [(f"https://old.test/{i}", at) for i in range(5)]
     )
     conn.commit()
     monkeypatch.setattr(retention, "BATCH_SIZE", 2)
     monkeypatch.setattr(retention, "BATCHES_PER_COMMIT", 2)
 
-    assert retention.prune(conn) == {"score_evaluations": 5, "reranked_urls": 0, "source_runs": 0}
-    assert conn.execute("SELECT COUNT(*) FROM score_evaluations").fetchone()[0] == 0
+    assert retention.prune(conn) == {"reranked_urls": 5, "source_runs": 0}
+    assert conn.execute("SELECT COUNT(*) FROM reranked_urls").fetchone()[0] == 0
 
 
 def test_retention_days_default_and_env_override(monkeypatch):
-    # Production: 14.4M evaluation rows, 21 GB in 33 days. 90 days do not fit.
-    assert retention.retention_days()["score_evaluations"] == 14
-    monkeypatch.setenv("SCORE_EVALUATIONS_RETENTION_DAYS", "30 ")
+    assert retention.retention_days() == {"reranked_urls": 30, "source_runs": 90}
     monkeypatch.setenv("RERANKED_URLS_RETENTION_DAYS", "7")
-    assert retention.retention_days() == {"score_evaluations": 30, "reranked_urls": 7, "source_runs": 90}
+    assert retention.retention_days() == {"reranked_urls": 7, "source_runs": 90}
+
+
+# --- one evaluation per CVE -------------------------------------------------------
+
+
+def test_rescore_replaces_the_evaluation(conn):
+    # A new input hash used to add a row per CVE per day (435k rows, 650 MB).
+    _add_cve(conn, "CVE-2026-0001")
+    conn.execute(
+        "INSERT INTO score_evaluations (cve_id, input_hash, algorithm_version, input_snapshot, hype, reality, category)"
+        " VALUES ('CVE-2026-0001', 'old', 'v6', '{}', 1, 1, 'Unknown')"
+    )
+    conn.execute(
+        "INSERT INTO score_evaluations (cve_id, input_hash, algorithm_version, input_snapshot, hype, reality, category)"
+        " VALUES ('CVE-2026-0001', 'new', 'v6', '{}', 2, 1, 'Unknown')"
+        " ON CONFLICT(cve_id) DO UPDATE SET input_hash=excluded.input_hash"
+    )
+    conn.commit()
+    row = conn.execute("SELECT input_hash FROM score_evaluations WHERE cve_id='CVE-2026-0001'").fetchone()
+    assert row["input_hash"] == "new"
+    assert conn.execute("SELECT COUNT(*) FROM score_evaluations").fetchone()[0] == 1
+
+
+def test_migration_collapses_legacy_evaluations_to_one_per_cve(conn):
+    from core.db import _one_evaluation_per_cve
+
+    now = datetime.now(timezone.utc)
+    _add_cve(conn, "CVE-2026-0001", input_hash="current")
+    _add_cve(conn, "CVE-2026-0002")
+    rows = [("CVE-2026-0001", "stale-1", 5), ("CVE-2026-0001", "current", 3), ("CVE-2026-0001", "stale-2", 1),
+            ("CVE-2026-0002", "older", 5), ("CVE-2026-0002", "newest", 1)]
+    # The test database starts with the new key: rebuild the old shape first.
+    conn.execute("ALTER TABLE score_evaluations DROP CONSTRAINT score_evaluations_pkey")
+    conn.execute("ALTER TABLE score_evaluations ADD PRIMARY KEY (cve_id, input_hash)")
+    conn.executemany(
+        "INSERT INTO score_evaluations (cve_id, input_hash, algorithm_version, evaluated_at, input_snapshot, hype, reality, category)"
+        " VALUES (?, ?, 'v6', ?, '{}', 1, 1, 'Unknown')",
+        [(c, h, now - timedelta(days=d)) for c, h, d in rows],
+    )
+    conn.commit()
+
+    _one_evaluation_per_cve(conn)
+
+    left = conn.execute("SELECT cve_id, input_hash FROM score_evaluations ORDER BY cve_id").fetchall()
+    assert [(r["cve_id"], r["input_hash"]) for r in left] == [("CVE-2026-0001", "current"), ("CVE-2026-0002", "newest")]
+    _one_evaluation_per_cve(conn)  # second run: nothing to do, no error
+
+
+# --- feeds behind a bot wall ------------------------------------------------------
+
+import requests  # noqa: E402
+from agents import enrichment_agent as enrich  # noqa: E402
+
+
+class _Response:
+    def __init__(self, status, text):
+        self.status_code, self.text, self.content = status, text, text.encode()
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.exceptions.HTTPError(f"{self.status_code} Client Error", response=self)
+
+
+class _Session:
+    """403 for the direct URL, the reader payload for r.jina.ai."""
+    def __init__(self, calls):
+        self.calls = calls
+
+    def get(self, url, **kwargs):
+        self.calls.append(url)
+        if url.startswith(enrich.READER_PREFIX):
+            return _Response(200, "Title: Horizon3\n\nURL Source: https://www.horizon3.ai/feed/\n\nMarkdown Content:\n"
+                                  '<?xml version="1.0"?><rss version="2.0"><channel><title>Horizon3</title></channel></rss>')
+        return _Response(403, "<html>Access denied</html>")
+
+
+def test_blocked_feed_is_fetched_through_the_reader(conn, monkeypatch):
+    calls = []
+    monkeypatch.setattr(enrich, "requests", _Session(calls))
+    feed = "https://www.horizon3.ai/feed/"
+
+    assert enrich.load_rss(conn, [feed], session=_Session(calls), rerank=False) == {}
+
+    assert calls == [feed, enrich.READER_PREFIX + feed]
+    run = conn.execute("SELECT status, details FROM source_runs WHERE source=? ORDER BY id DESC LIMIT 1", ("feed:" + feed,)).fetchone()
+    assert run["status"] == "SUCCESS" and '"via": "reader"' in run["details"].replace("'", '"')
+
+
+def test_other_errors_do_not_go_through_the_reader(conn, monkeypatch):
+    calls = []
+    monkeypatch.setattr(enrich, "requests", _Session(calls))
+    feed = "https://example.test/rss"
+
+    enrich.load_rss(conn, [feed], session=_Session(calls), rerank=False)
+
+    assert calls == [feed]
+    status = conn.execute("SELECT status FROM source_runs WHERE source=?", ("feed:" + feed,)).fetchone()[0]
+    assert status == "ERROR"
+
+
+def test_kev_tries_the_mirror_before_cisa_gov(monkeypatch):
+    calls = []
+    monkeypatch.setattr(enrich, "load_sources_config", lambda: {"kev": {"url": enrich.KEV_URL}})
+
+    def get(url, **kwargs):
+        calls.append(url)
+        return _Response(200, '{"vulnerabilities": [], "catalogVersion": "x"}') if len(calls) < 3 else _Response(200, '{"vulnerabilities": [{"cveID": "CVE-2026-1234"}], "catalogVersion": "x"}')
+
+    monkeypatch.setattr(enrich.requests, "get", get)
+    monkeypatch.setattr(enrich, "upsert_kev", lambda c, v: 1)
+    monkeypatch.setattr(enrich, "record_run", lambda *a, **k: None)
+    try:
+        enrich.load_kev(None)
+    except Exception:
+        pass
+    assert calls[0] == enrich.KEV_MIRROR_URL

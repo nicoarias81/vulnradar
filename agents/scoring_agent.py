@@ -180,8 +180,14 @@ def _score_rows(conn, rows) -> None:
             history.append((*values, SCORING_VERSION, json.dumps(snapshot,default=str), row['new_input_hash'], state))
     if current:
         conn.executemany(UPSERT_SQL, current)
+        # One evaluation per CVE: the rescore replaces the snapshot of the
+        # previous inputs. Nothing reads an evaluation whose hash is not the
+        # current one, and the time series lives in `score_history`.
         conn.executemany('''INSERT INTO score_evaluations(cve_id,input_hash,algorithm_version,input_snapshot,hype,reality,category)
-            VALUES (?,?,?,?,?,?,?) ON CONFLICT(cve_id,input_hash) DO NOTHING''', evaluations)
+            VALUES (?,?,?,?,?,?,?) ON CONFLICT(cve_id) DO UPDATE SET
+                input_hash=excluded.input_hash, algorithm_version=excluded.algorithm_version,
+                evaluated_at=CURRENT_TIMESTAMP, input_snapshot=excluded.input_snapshot,
+                hype=excluded.hype, reality=excluded.reality, category=excluded.category''', evaluations)
     _flush_history(conn, history)
 
 
