@@ -413,6 +413,13 @@ table.mini tr:hover td { background: rgba(255,255,255,.03); }
 .detail-pocs { grid-area: pocs; }
 .detail-scroll { max-height: 244px; overflow: auto; overscroll-behavior: contain; padding-right: 6px; margin-top: 8px; }
 .detail-grid a.link { overflow-wrap: anywhere; }
+.record { display: grid; gap: 16px; margin: 0 0 16px; }
+.record-cwes { margin: 0; }
+.ref-groups { display: grid; gap: 14px 24px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin-top: 8px; }
+.ref-group h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.ref-list { margin: 0; padding: 0; list-style: none; }
+.ref-list li { margin: 0 0 6px; overflow-wrap: anywhere; }
+.record-block table.mini { margin-top: 4px; }
 .detail-summary .score { font-size: 46px; }
 .detail-summary .score-row { margin: 16px 0; }
 .detail-summary .score-col { padding: 0 8px; }
@@ -1160,6 +1167,88 @@ def render_cve_description(description: str) -> str:
     )
 
 
+def record_block(*, affected: list, references: list, cwes: list, vendor_notes: list) -> str:
+    """What the CVE publisher declared: affected products, fix versions and links.
+
+    Shown above the scores because it is the part a reader can verify today.
+    """
+    parts = []
+    if affected or vendor_notes:
+        rows = "".join(
+            "<tr>"
+            f'<td>{escape(a["product"])}</td>'
+            f'<td class="muted">{escape(a["vendor"])}</td>'
+            f'<td>{escape(a["vulnerable"])}</td>'
+            f'<td class="muted">{escape(", ".join(a["fixed"]) or "—")}</td>'
+            f'<td class="muted">{escape(a["not_affected_before"] or "—")}</td>'
+            "</tr>"
+            for a in affected
+        )
+        if vendor_notes:
+            seen = set()
+            vendor_rows = ""
+            for note in vendor_notes:
+                key = (note["product"], note["package"], note["state"])
+                if key in seen:
+                    continue
+                seen.add(key)
+                vendor_rows += (
+                    "<tr>"
+                    f'<td class="muted">Red Hat</td>'
+                    f'<td>{escape(note["product"])}</td>'
+                    f'<td>{escape(note["package"] or "—")}</td>'
+                    f'<td colspan="2">{escape(note["state"])}</td>'
+                    "</tr>"
+                )
+            rows += vendor_rows
+        affected_html = (
+            '<section class="card record-block" id="affected-products">'
+            '<h2 class="h3 accent">Affected products</h2>'
+            '<table class="mini"><thead><tr><th>Product</th><th>Vendor / product line</th>'
+            '<th>Vulnerable versions</th><th>Fixed in</th><th>Not affected before</th></tr></thead>'
+            f"<tbody>{rows}</tbody></table>"
+            '<p class="muted">Ranges as declared by the CVE publisher and the vendor. '
+            '"Not stated" means the record names the product without a version range.</p>'
+            "</section>"
+        )
+        parts.append(affected_html)
+    if cwes:
+        chips = " ".join(badge(c, "#6B7280", pip=False) for c in cwes)
+        parts.append(f'<p class="record-cwes"><span class="muted">Weaknesses:</span> {chips}</p>')
+    if references:
+        groups = ""
+        for label, refs in references:
+            items = "".join(
+                f'<li><a class="link" href="{escape(r["url"])}" target="_blank" rel="noopener">'
+                f"{escape(_host_label(r['url']))}</a></li>"
+                for r in refs
+            )
+            groups += (
+                f'<div class="ref-group"><h3>{escape(label)}</h3>'
+                f'<ul class="ref-list">{items}</ul></div>'
+            )
+        parts.append(
+            '<section class="card record-block" id="references">'
+            '<h2 class="h3 accent">References</h2>'
+            f'<div class="ref-groups">{groups}</div>'
+            '<p class="muted">Links are those published with the CVE record, grouped by their '
+            "tags and, when untagged, by where they point. VulnRadar does not host them.</p>"
+            "</section>"
+        )
+    if not parts:
+        return ""
+    return '<div class="record">' + "".join(parts) + "</div>"
+
+
+def _host_label(url: str) -> str:
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(url)
+    host = parts.netloc or parts.path or url
+    path = parts.path.rstrip("/")
+    return host + (path if len(path) <= 48 else path[:45] + "…")
+
+
 def detail_html(
     *,
     cve_id: str,
@@ -1181,6 +1270,7 @@ def detail_html(
     evidence_context: str = "",
     priority_info: dict | None = None,
     evidence_confidence: str = "",
+    record_html: str = "",
 ) -> str:
     cat = category or "Quiet"
     based = (
@@ -1212,6 +1302,7 @@ def detail_html(
     </div>
     <div class="badges">{badges}</div>
   </div>
+  {record_html}
   <div class="detail-grid">
     <section class="card detail-summary" id="cve-summary">
       <h2 class="h3 accent">Attention and evidence</h2>

@@ -24,11 +24,13 @@ import json
 import os
 from urllib.parse import urlsplit
 import re
+import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
+import sqlite3
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -257,6 +259,144 @@ def sync_ghsa(conn, *, pages=5, session=None, timeout=60, advance_cursor=False) 
         set_state(conn,'ghsa_backfill_page',str(start))
         result['next_backfill_page']=start
     return result
+
+
+REDHAT_URL = "https://access.redhat.com/hydra/rest/securitydata/cve/{}.json"
+# Red Hat does not publish a quota; 60 per 15-minute worker cycle is ~4 req/min.
+REDHAT_SOURCE = 'redhat-security-data'
+REDHAT_KIND = 'vendor-advisory'
+
+
+def redhat_assessment(payload) -> dict:
+    """The part of a Red Hat CVE record that a reader can act on.
+
+    ``cvss.status`` keeps Red Hat's own ``draft``/released flag: a draft is a
+    vendor's provisional score, not the NVD's.
+    """
+    if not isinstance(payload, dict):
+        return {}
+    cvss = payload.get('cvss3') or payload.get('cvss') or {}
+    score = cvss.get('cvss_base_score') if isinstance(cvss, dict) else None
+    try:
+        score = float(score) if score is not None else None
+    except (TypeError, ValueError):
+        score = None
+    if score is not None and not 0 <= score <= 10:
+        score = None
+    return {
+        'severity': payload.get('threat_severity'),
+        'cvss': {'score': score, 'vector': cvss.get('cvss3_scoring_vector') or cvss.get('vector'),
+                 'status': cvss.get('cvss3_status') or cvss.get('status')},
+        'cwe': payload.get('cwe'),
+        'statement': payload.get('statement'),
+        'details': payload.get('details'),
+        'bugzilla': payload.get('bugzilla'),
+        'package_state': payload.get('package_state') or [],
+        'affected_release': payload.get('affected_release') or [],
+        'mitigation': payload.get('mitigation'),
+        'upstream_fix': payload.get('upstream_fix'),
+        'public_date': payload.get('public_date'),
+    }
+
+
+def cvss_severity_from_score(score) -> str:
+    """Qualitative rating from a numeric score (CVSS v3 qualitative bands)."""
+    if score >= 9.0:
+        return 'CRITICAL'
+    if score >= 7.0:
+        return 'HIGH'
+    if score >= 4.0:
+        return 'MEDIUM'
+    return 'LOW'
+
+
+def recheck_expr(conn, days: int) -> str:
+    """``now - days`` in the dialect of ``conn`` (tests run on sqlite)."""
+    if isinstance(conn, sqlite3.Connection):
+        return f"datetime(CURRENT_TIMESTAMP, '-{int(days)} days')"
+    return f"CURRENT_TIMESTAMP - INTERVAL '{int(days)} days'"
+
+
+def sync_redhat(conn, *, limit=60, days=45, recheck_days=7, session=None,
+                timeout=20) -> dict:
+    """Red Hat Security Data: vendor severity, CVSS and package status.
+
+    Only CVEs that still have no CVSS, newest first. The Linux CNA alone
+    publishes ~55 CVEs a day without a score, and the NVD/ADP assessment
+    follows days or weeks later; until then the detail page showed no
+    severity and the priority had no technical input.
+
+    Every lookup is recorded as one ``vendor-advisory`` observation, found or
+    not, so a CVE is not asked again until ``recheck_days`` have passed.
+    """
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).strftime('%Y-%m-%d')
+    rows = conn.execute(
+        """
+        SELECT c.cve_id AS cve_id FROM cves c
+        LEFT JOIN evidence ev
+          ON ev.cve_id = c.cve_id AND ev.source = ? AND ev.kind = ?
+         AND ev.active = TRUE
+        WHERE c.cvss_score IS NULL AND c.record_state = 'PUBLISHED'
+          AND c.published IS NOT NULL AND c.published >= ?
+          AND (ev.observed_at IS NULL OR ev.observed_at < {recheck})
+        ORDER BY c.published DESC, c.cve_id
+        LIMIT ?
+        """.format(recheck=recheck_expr(conn, recheck_days)),
+        (REDHAT_SOURCE, REDHAT_KIND, since, int(limit)),
+    ).fetchall()
+    result = {'consultados': 0, 'encontrados': 0, 'cvss_rellenados': 0,
+              'throttled': False}
+    if not rows:
+        return result
+    http = session or requests
+    for row in rows:
+        cve = row['cve_id']
+        try:
+            respuesta = http.get(REDHAT_URL.format(cve), timeout=timeout,
+                                 headers={'User-Agent': USER_AGENT})
+        except requests.HTTPError as exc:
+            codigo = getattr(getattr(exc, 'response', None), 'status_code', None)
+            if codigo in (403, 429):
+                result['throttled'] = True
+                break
+            payload = None  # 404: Red Hat has nothing on this CVE (yet)
+        except requests.RequestException:
+            result['throttled'] = True  # network problem: retry next cycle
+            break
+        else:
+            if respuesta.status_code == 404:
+                payload = None
+            elif respuesta.status_code in (403, 429):
+                result['throttled'] = True
+                break
+            else:
+                respuesta.raise_for_status()
+                payload = respuesta.json()
+        found = isinstance(payload, dict) and str(payload.get('name') or '').upper() == cve
+        assessment = redhat_assessment(payload) if found else {}
+        if found and assessment['cvss']['score'] is not None:
+            cur = conn.execute(
+                """
+                UPDATE cves
+                SET cvss_score = ?, cvss_severity = ?, cvss_vector = ?, cvss_source = ?
+                WHERE cve_id = ? AND cvss_score IS NULL
+                """,
+                (assessment['cvss']['score'],
+                 cvss_severity_from_score(assessment['cvss']['score']),
+                 assessment['cvss']['vector'], REDHAT_SOURCE, cve))
+            result['cvss_rellenados'] += cur.rowcount if cur.rowcount is not None else 0
+        observe(conn, cve, REDHAT_SOURCE, REDHAT_KIND, 'cve',
+                url=f'https://access.redhat.com/security/cve/{cve}',
+                event_date=assessment.get('public_date'), trusted=False,
+                payload=assessment if found else {'found': False})
+        result['consultados'] += 1
+        result['encontrados'] += int(found)
+    return result
+
+
+def run_redhat(conn, *, session=None, limit=60) -> dict:
+    """``sync_redhat`` under a run record, so a failure leaves a trace."""
+    return run_source(conn, 'intel:redhat', lambda: sync_redhat(conn, limit=limit, session=session))
 
 
 def run_daily(conn, *, hours=24, force=False, days=None, ghsa_pages=5) -> dict:

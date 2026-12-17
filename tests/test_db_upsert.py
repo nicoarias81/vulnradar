@@ -1,5 +1,6 @@
 """Persistence tests: idempotent init, KEV/EPSS that do not overwrite each other,
 a single current score and normalized sync. No network."""
+import json
 from pathlib import Path
 
 import pytest
@@ -233,3 +234,52 @@ def test_process_cve_file_normalizes_and_upserts(conn):
 
     assert _count(conn, "cves") == 1
     assert _enrichment_row(conn)["in_kev"] == 1
+
+
+# --- CVSS precedence ---------------------------------------------------------
+
+def _record_with_cvss(tmp_path, cve_id, score):
+    """A CVE record whose CNA publishes a CVSS vector."""
+    data = json.loads(
+        (Path(__file__).parent / "fixtures" / "cvelistV5" / "CVE-2026-0001.json").read_text(
+            encoding="utf-8"))
+    data["cveMetadata"]["cveId"] = cve_id
+    data["containers"]["cna"]["metrics"] = [{
+        "cvssV3_1": {"baseScore": score, "baseSeverity": "HIGH",
+                     "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"},
+    }]
+    path = tmp_path / f"{cve_id}.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def test_record_cvss_replaces_a_fallback_cvss(conn, tmp_path):
+    # Day 1: only GHSA or Red Hat had a score; day 2 the CNA publishes one.
+    conn.execute(
+        "UPDATE cves SET cvss_score = 7.8, cvss_severity = 'HIGH', cvss_source = 'redhat-security-data' "
+        "WHERE cve_id = ?", (CVE_ID,))
+    assert process_cve_file(_record_with_cvss(tmp_path, CVE_ID, 9.1), conn)
+    row = conn.execute("SELECT cvss_score, cvss_source FROM cves WHERE cve_id = ?", (CVE_ID,)).fetchone()
+    assert float(row["cvss_score"]) == 9.1 and row["cvss_source"] == "cna"
+
+
+def test_a_record_without_cvss_keeps_the_fallback_cvss(conn, tmp_path):
+    conn.execute(
+        "UPDATE cves SET cvss_score = 7.8, cvss_severity = 'HIGH', cvss_source = 'redhat-security-data' "
+        "WHERE cve_id = ?", (CVE_ID,))
+    conn.execute(
+        "INSERT INTO cves (cve_id, published, description) VALUES ('CVE-2026-0002', ?, 'd')",
+        ("2026-01-06T12:30:00.000Z",))
+    path = tmp_path / "CVE-2026-0002.json"
+    data = json.loads(_record_with_cvss(tmp_path, "CVE-2026-0002", 5.0).read_text(encoding="utf-8"))
+    del data["containers"]["cna"]["metrics"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert process_cve_file(path, conn)
+    row = conn.execute("SELECT cvss_score FROM cves WHERE cve_id = 'CVE-2026-0002'").fetchone()
+    assert row["cvss_score"] is None
+    conn.execute(
+        "UPDATE cves SET cvss_score = 7.8, cvss_source = 'redhat-security-data' WHERE cve_id = 'CVE-2026-0002'")
+    assert process_cve_file(path, conn)  # republished without CVSS: nothing to replace
+    row = conn.execute("SELECT cvss_score, cvss_source FROM cves WHERE cve_id = 'CVE-2026-0002'").fetchone()
+    assert float(row["cvss_score"]) == 7.8 and row["cvss_source"] == "redhat-security-data"
+
