@@ -300,6 +300,7 @@ def detail(qp: dict | None = None) -> str:
         poc_repos = load_pocs(conn, cve_id)
         exploit_entries = conn.execute("SELECT source,external_id,url,event_date FROM evidence WHERE cve_id=? AND kind='public-poc' AND active=true ORDER BY source,external_id", (cve_id,)).fetchall()
         series = load_score_history(conn, cve_id)
+        record_html = _record_html(conn, cve_id)
     finally:
         conn.close()
 
@@ -310,6 +311,10 @@ def detail(qp: dict | None = None) -> str:
     badges = badge(cvss_label, SEVERITY_COLORS.get(sev, "#6B7280"))
     if kev:
         badges += " " + badge("KEV: KNOWN CATALOG", "#22D3EE")
+    if cvss is not None:
+        origin = CVSS_SOURCES.get(str(row.get("cvss_source") or ""))
+        if origin:
+            badges += " " + badge(f"Severity source: {origin}", "#6B7280", pip=False)
 
     labels = {
         "tone": "Headline sample (25%)",
@@ -441,6 +446,7 @@ def detail(qp: dict | None = None) -> str:
         description=row.get("description") or "",
         badges=badges,
         bars=bars,
+        record_html=record_html,
         hype=float(row.get("hype") or 0),
         reality=float(row.get("reality") or 0),
         category=row.get("category") or "Quiet",
@@ -456,6 +462,54 @@ def detail(qp: dict | None = None) -> str:
         evidence_context=assessment_html(row,mentions),
         priority_info=priority_view(row),
         evidence_confidence=STATE_LABELS.get(confidence['state'],confidence['state']),
+    )
+
+
+# Where a CVSS came from. The record (``cna``/ADP) is the publisher's; the
+# others are fallbacks used only while the record carries no score.
+CVSS_SOURCES = {
+    "cna": "CVE publisher",
+    "ghsa": "GitHub Advisory",
+    "redhat-security-data": "Red Hat",
+}
+
+
+def _record_html(conn, cve_id: str) -> str:
+    """Affected products and references as the CVE publisher declared them.
+
+    This does not wait for NVD or an ADP: it reads the record already stored
+    by the sync agent, plus the vendor assessment Red Hat returned (if any).
+    """
+    import json
+
+    from core import cve_record
+    from dashboard.markup import record_block
+
+    try:
+        row = conn.execute("SELECT raw_json FROM cves WHERE cve_id = ?", (cve_id,)).fetchone()
+        record = json.loads(row["raw_json"]) if row and row["raw_json"] else None
+    except (ValueError, TypeError, KeyError):
+        record = None
+    vendor_notes = []
+    try:
+        for ev in conn.execute(
+            "SELECT payload FROM evidence WHERE cve_id = ? AND source = ? AND active = true "
+            "AND payload IS NOT NULL ORDER BY observed_at DESC",
+            (cve_id, "redhat-security-data")).fetchall():
+            try:
+                payload = json.loads(ev["payload"]) if isinstance(ev["payload"], str) else ev["payload"]
+            except ValueError:
+                continue
+            vendor_notes.extend(cve_record.vendor_package_status(payload))
+    except Exception:  # the record block is optional; never break the page
+        vendor_notes = []
+    if record is None and not vendor_notes:
+        return ""
+    return record_block(
+        affected=cve_record.affected_versions(record) if record else [],
+        references=cve_record.reference_groups(record) if record else [],
+        cwes=cve_record.record_cwes(record) if record else [],
+        vendor_notes=vendor_notes,
     )
 
 

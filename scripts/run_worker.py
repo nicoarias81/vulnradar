@@ -113,11 +113,16 @@ def run_cycle() -> dict:
         return result if isinstance(result, dict) else "ok"
 
     def do_intel():
-        from agents.intel_agent import run_daily
+        from agents.intel_agent import run_daily, run_redhat
 
         conn = get_db()
         try:
             cycle_summary = run_daily(conn, hours=int(os.getenv("INTEL_INTERVAL_HOURS", "24")))
+            # Red Hat runs every cycle: a CVE published this morning gets a
+            # vendor severity within 15 minutes instead of tomorrow.
+            if isinstance(cycle_summary, dict):
+                cycle_summary["redhat"] = run_redhat(
+                    conn, limit=int(os.getenv("REDHAT_LIMIT", "60")))
             conn.commit()
             return cycle_summary
         finally:

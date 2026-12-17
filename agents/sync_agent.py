@@ -36,6 +36,12 @@ SYNCED_AT_KEY = "cvelist_synced_at"
 
 # UPSERT instead of REPLACE: REPLACE would delete the cves row and break the
 # enrichments/scores FK.
+# A CVSS in the record (CNA or ADP) replaces one that came from a fallback
+# source (GHSA, Red Hat); the reverse never happens in this upsert.
+FALLBACK_CVSS_SOURCES = ("ghsa", "redhat-security-data")
+RECORD_WINS = "cves.cvss_score IS NULL OR cves.cvss_source IN ({})".format(
+    ", ".join("'" + s + "'" for s in FALLBACK_CVSS_SOURCES))
+
 UPSERT_SQL = """
     INSERT INTO cves (cve_id, published, last_modified, description,
                       cvss_score, cvss_vector, cvss_severity, raw_json, vendor, product, cvss_source)
@@ -45,16 +51,20 @@ UPSERT_SQL = """
         published = excluded.published,
         last_modified = excluded.last_modified,
         description = excluded.description,
-        cvss_score = COALESCE(excluded.cvss_score, cves.cvss_score),
-        cvss_vector = CASE WHEN excluded.cvss_score IS NOT NULL THEN excluded.cvss_vector ELSE cves.cvss_vector END,
-        cvss_severity = COALESCE(excluded.cvss_severity, cves.cvss_severity),
-        cvss_source = CASE WHEN excluded.cvss_score IS NOT NULL THEN excluded.cvss_source ELSE cves.cvss_source END,
+        cvss_score = CASE WHEN excluded.cvss_score IS NULL THEN cves.cvss_score
+                          WHEN {record_wins} THEN excluded.cvss_score ELSE cves.cvss_score END,
+        cvss_vector = CASE WHEN excluded.cvss_score IS NULL THEN cves.cvss_vector
+                           WHEN {record_wins} THEN excluded.cvss_vector ELSE cves.cvss_vector END,
+        cvss_severity = CASE WHEN excluded.cvss_score IS NULL THEN cves.cvss_severity
+                             WHEN {record_wins} THEN excluded.cvss_severity ELSE cves.cvss_severity END,
+        cvss_source = CASE WHEN excluded.cvss_score IS NULL THEN cves.cvss_source
+                           WHEN {record_wins} THEN excluded.cvss_source ELSE cves.cvss_source END,
         record_state = 'PUBLISHED',
         raw_json = excluded.raw_json,
         vendor = excluded.vendor,
         product = excluded.product,
         synced_at = CURRENT_TIMESTAMP
-"""
+""".format(record_wins=RECORD_WINS)
 
 # INSERT, not just UPDATE: a rejected file processed before intel created the
 # stub used to match 0 rows, and the later stub stayed PUBLISHED forever.
