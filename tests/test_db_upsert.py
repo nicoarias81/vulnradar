@@ -263,6 +263,25 @@ def test_record_cvss_replaces_a_fallback_cvss(conn, tmp_path):
     assert float(row["cvss_score"]) == 9.1 and row["cvss_source"] == "cna"
 
 
+def test_cna_can_revise_its_own_cvss(conn, tmp_path):
+    conn.execute("UPDATE cves SET cvss_source = 'cna', cvss_score = 7.8 WHERE cve_id = ?", (CVE_ID,))
+    path = _record_with_cvss(tmp_path, CVE_ID, 9.8)
+    assert process_cve_file(path, conn)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["containers"]["cna"]["metrics"][0]["cvssV3_1"]["baseScore"] = 5.0
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert process_cve_file(path, conn)
+    row = conn.execute("SELECT cvss_score, cvss_source FROM cves WHERE cve_id = ?", (CVE_ID,)).fetchone()
+    assert float(row["cvss_score"]) == 5.0 and row["cvss_source"] == "cna"
+
+
+def test_cna_replaces_an_adp_score(conn, tmp_path):
+    conn.execute("UPDATE cves SET cvss_source = 'CISA-ADP', cvss_score = 6.5 WHERE cve_id = ?", (CVE_ID,))
+    assert process_cve_file(_record_with_cvss(tmp_path, CVE_ID, 9.1), conn)
+    row = conn.execute("SELECT cvss_score, cvss_source FROM cves WHERE cve_id = ?", (CVE_ID,)).fetchone()
+    assert float(row["cvss_score"]) == 9.1 and row["cvss_source"] == "cna"
+
+
 def test_a_record_without_cvss_keeps_the_fallback_cvss(conn, tmp_path):
     conn.execute(
         "UPDATE cves SET cvss_score = 7.8, cvss_severity = 'HIGH', cvss_source = 'redhat-security-data' "

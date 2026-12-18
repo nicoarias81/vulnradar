@@ -37,10 +37,15 @@ SYNCED_AT_KEY = "cvelist_synced_at"
 # UPSERT instead of REPLACE: REPLACE would delete the cves row and break the
 # enrichments/scores FK.
 # A CVSS in the record (CNA or ADP) replaces one that came from a fallback
-# source (GHSA, Red Hat); the reverse never happens in this upsert.
+# source (GHSA, Red Hat). The CNA is authoritative over every ADP, and a
+# provider must be able to revise its own score (including downwards).
 FALLBACK_CVSS_SOURCES = ("ghsa", "redhat-security-data")
-RECORD_WINS = "cves.cvss_score IS NULL OR cves.cvss_source IN ({})".format(
-    ", ".join("'" + s + "'" for s in FALLBACK_CVSS_SOURCES))
+RECORD_WINS = """(
+    cves.cvss_score IS NULL OR cves.cvss_source IS NULL
+    OR cves.cvss_source IN ({fallback})
+    OR excluded.cvss_source = 'cna'
+    OR excluded.cvss_source = cves.cvss_source
+)""".format(fallback=", ".join("'" + s + "'" for s in FALLBACK_CVSS_SOURCES))
 
 UPSERT_SQL = """
     INSERT INTO cves (cve_id, published, last_modified, description,

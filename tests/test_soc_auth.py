@@ -186,7 +186,12 @@ def test_correct_login_opens_panel_and_logout_closes(soc_http):
     assert "SOC MONITORING" in body
     assert "REAL-TIME AGENTS" in body
     assert "Sync Agent" in body
-    status, _, hdrs = _http(soc_http, "GET", "/soc/logout", headers={"Cookie": cookie.split(";", 1)[0]})
+    # GET must not revoke the session: logout is POST-only.
+    status, _, _ = _http(soc_http, "GET", "/soc/logout", headers={"Cookie": cookie.split(";", 1)[0]})
+    assert status == 404
+    status, body, _ = _http(soc_http, "GET", "/soc", headers={"Cookie": cookie.split(";", 1)[0]})
+    assert "REAL-TIME AGENTS" in body
+    status, _, hdrs = _http(soc_http, "POST", "/soc/logout", body="", headers={"Cookie": cookie.split(";", 1)[0]})
     assert status == 303
     cleared = hdrs.get("set-cookie", "")
     assert "Max-Age=0" in cleared

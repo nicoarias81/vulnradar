@@ -193,6 +193,21 @@ def test_sync_redhat_fills_missing_cvss_and_records_the_vendor_view(tmp_path):
         conn.close()
 
 
+def test_sync_redhat_keeps_a_draft_cvss_only_as_evidence(tmp_path):
+    conn = _db(tmp_path)
+    try:
+        _cve_without_cvss(conn)
+        draft = dict(REDHAT_RECORD, cvss3=dict(REDHAT_RECORD["cvss3"], status="draft"))
+        result = sync_redhat(conn, session=_RHSession({"CVE-2026-0002": _RHResp(200, draft)}))
+        row = conn.execute("SELECT cvss_score, cvss_source FROM cves").fetchone()
+        assert row[0] is None and row[1] is None
+        assert result["cvss_rellenados"] == 0
+        stored = conn.execute("SELECT payload FROM evidence WHERE source='redhat-security-data'").fetchone()[0]
+        assert '"status": "draft"' in stored
+    finally:
+        conn.close()
+
+
 def test_sync_redhat_does_not_override_an_existing_cvss(tmp_path):
     conn = _db(tmp_path)
     try:

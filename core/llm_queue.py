@@ -87,7 +87,9 @@ def record_failure(conn, task_kind: str, item_key: str, *, error_kind: str,
          json.dumps(payload, default=str) if payload is not None else None),
     ).fetchone()
     attempts = int(row["attempts"])
-    if attempts >= max_attempts():
+    if attempts >= max_attempts() or error_kind == "length":
+        # core.llm already expanded a truncated response once. Apply the
+        # heuristic instead of repeating the same doomed request for 6 cycles.
         conn.execute("DELETE FROM llm_retry_queue WHERE task_kind = ? AND item_key = ?",
                      (task_kind, item_key))
         return {"attempts": attempts, "exhausted": True, "delay": None}

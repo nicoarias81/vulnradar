@@ -114,32 +114,85 @@ def _row_factory(cursor):
     return make
 
 
+def _sql_code_segments(sql_text: str):
+    """Yield (is_code, text), keeping strings/comments/dollar bodies opaque."""
+    start = 0
+    i = 0
+    size = len(sql_text)
+    while i < size:
+        end = None
+        if sql_text.startswith("--", i):
+            end = sql_text.find("\n", i + 2)
+            end = size if end < 0 else end
+        elif sql_text.startswith("/*", i):
+            close = sql_text.find("*/", i + 2)
+            end = size if close < 0 else close + 2
+        elif sql_text[i] in "'\"":
+            quote = sql_text[i]
+            j = i + 1
+            while j < size:
+                if sql_text[j] == quote:
+                    if j + 1 < size and sql_text[j + 1] == quote:
+                        j += 2
+                        continue
+                    j += 1
+                    break
+                j += 1
+            end = j
+        elif sql_text[i] == "$":
+            match = re.match(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$", sql_text[i:])
+            if match:
+                tag = match.group(0)
+                close = sql_text.find(tag, i + len(tag))
+                end = size if close < 0 else close + len(tag)
+        if end is None:
+            i += 1
+            continue
+        if start < i:
+            yield True, sql_text[start:i]
+        yield False, sql_text[i:end]
+        start = i = end
+    if start < size:
+        yield True, sql_text[start:]
+
+
+def _adapt_code(code: str) -> str:
+    code = _INSERT_OR_IGNORE.sub("INSERT INTO", code, count=1)
+    code = _NAMED.sub(r"%(\1)s", code)
+    return code.replace("?", "%s")
+
+
 def adapt_sql(sql_text: str) -> str:
-    """Translates SQLite placeholders (`?`, `:name`) and INSERT OR IGNORE to Postgres."""
-    if _INSERT_OR_IGNORE.search(sql_text):
-        sql_text = _INSERT_OR_IGNORE.sub("INSERT INTO", sql_text, count=1)
-        stripped = sql_text.rstrip()
+    """Translate SQLite placeholders without rewriting SQL string literals."""
+    transformed = "".join(_adapt_code(part) if is_code else part
+                          for is_code, part in _sql_code_segments(sql_text))
+    if _INSERT_OR_IGNORE.search("".join(part for is_code, part in _sql_code_segments(sql_text) if is_code)):
+        stripped = transformed.rstrip()
         if stripped.endswith(";"):
             stripped = stripped[:-1].rstrip()
-        sql_text = stripped + " ON CONFLICT DO NOTHING"
-    sql_text = _NAMED.sub(r"%(\1)s", sql_text)
-    return sql_text.replace("?", "%s")
+        transformed = stripped + " ON CONFLICT DO NOTHING"
+    return transformed
 
 
 def split_sql(script: str) -> list[str]:
-    statements: list[str] = []
-    buf: list[str] = []
-    for line in script.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("--"):
+    """Split schema statements, including PL/pgSQL dollar-quoted bodies."""
+    statements = []
+    current = []
+    for is_code, part in _sql_code_segments(script):
+        if not is_code:
+            current.append(part)
             continue
-        buf.append(line)
-        if stripped.endswith(";"):
-            stmt = "\n".join(buf).strip()
-            if stmt:
-                statements.append(stmt)
-            buf = []
-    rest = "\n".join(buf).strip()
+        offset = 0
+        for match in re.finditer(";", part):
+            current.append(part[offset:match.start()])
+            statement = "".join(current).strip()
+            if statement and any(line.strip() and not line.strip().startswith("--")
+                                 for line in statement.splitlines()):
+                statements.append(statement)
+            current = []
+            offset = match.end()
+        current.append(part[offset:])
+    rest = "".join(current).strip()
     if rest:
         statements.append(rest)
     return statements

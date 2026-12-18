@@ -111,6 +111,33 @@ def test_category_only_correction_is_recorded_in_history(conn):
     assert conn.execute("SELECT count(*) FROM score_history").fetchone()[0] == 2
 
 
+def test_daily_sweep_marker_only_moves_when_the_sweep_runs(conn, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    add_cve(conn)
+    clock = {"now": datetime(2026, 1, 1, tzinfo=timezone.utc)}
+
+    class FakeDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock["now"] if tz is None else clock["now"].astimezone(tz)
+
+    monkeypatch.setattr(scoring, "datetime", FakeDateTime)
+    marker_sql = "SELECT value FROM sync_state WHERE key = 'scoring.daily_sweep'"
+    start = clock["now"]
+
+    scoring.score_all(conn)  # first sweep: enqueues everything, moves the marker
+    assert conn.execute(marker_sql).fetchone()[0] == start.isoformat()
+
+    clock["now"] = start + timedelta(hours=1)
+    scoring.score_all(conn)  # no input changes: no sweep, the marker must not move
+    assert conn.execute(marker_sql).fetchone()[0] == start.isoformat()
+
+    clock["now"] = start + timedelta(hours=25)
+    scoring.score_all(conn)  # 24h elapsed: the sweep runs again
+    assert datetime.fromisoformat(conn.execute(marker_sql).fetchone()[0]) == clock["now"]
+
+
 def test_cleanup_preserves_unregistered_schemas(tmp_path, monkeypatch):
     key = tmp_path / "owned.db"
     db.init_db(key)

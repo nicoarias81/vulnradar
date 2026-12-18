@@ -39,6 +39,7 @@ from dashboard.markup import (
     logo,
     overview_html,
     scatter_svg,
+    safe_external_url,
     sparkline_svg,
     timeline_svg,
 )
@@ -387,7 +388,7 @@ def detail(qp: dict | None = None) -> str:
     def _mencion_html(m, con_titulo=True):
         fuente = m.get("source") or "media"
         kind_label = {'press':'Press', 'advisory':'Technical advisory'}.get(m.get('kind'), 'Source document')
-        url = (m.get("url") or "").strip()
+        url = safe_external_url(m.get("url"))
         fecha = _sello(_dt(m.get("published"))) or "no date"
         cabeza = (
             f'<a class="link" href="{escape(url)}" target="_blank" rel="noopener">{escape(fuente)}</a>'
@@ -410,14 +411,14 @@ def detail(qp: dict | None = None) -> str:
     if poc_repos:
         rows_html = "".join(
             "<tr>"
-            f'<td><a class="link" href="{escape(r.get("url") or "")}" target="_blank" '
+            f'<td><a class="link" href="{escape(safe_external_url(r.get("url")))}" target="_blank" '
             f'rel="noopener">{escape(r.get("repo") or "")}</a></td>'
             f'<td class="num">{int(r.get("stars") or 0):,}</td>'
             f'<td class="num">{int(r.get("forks") or 0):,}</td>'
             f'<td class="muted">{escape(r.get("language") or "—")}</td>'
             f'<td class="muted">{escape(_sello(_dt(r.get("pushed_at"))) or "—")}</td>'
             "</tr>"
-            for r in poc_repos
+            for r in poc_repos if safe_external_url(r.get("url"))
         )
         pocs_html = (
             f'<div class="score hype" style="font-size:40px">{poc_count}</div>'
@@ -436,8 +437,8 @@ def detail(qp: dict | None = None) -> str:
         )
     if exploit_entries:
         pocs_html += '<details class="expand"><summary>Public exploit evidence</summary><ul>' + ''.join(
-            f'<li><a href="{escape(r["url"] or "")}" target="_blank" rel="noopener">{escape(r["source"])} #{escape(r["external_id"])}</a> {escape(r["event_date"] or "")}</li>'
-            for r in exploit_entries) + '</ul></details>'
+            f'<li><a href="{escape(safe_external_url(r["url"]))}" target="_blank" rel="noopener">{escape(r["source"])} #{escape(r["external_id"])}</a> {escape(r["event_date"] or "")}</li>'
+            for r in exploit_entries if safe_external_url(r.get("url"))) + '</ul></details>'
 
     from dashboard.evidence_view import evidence_view, priority_view, STATE_LABELS
     confidence=evidence_view(row)

@@ -173,7 +173,7 @@ def _thinking_disabled(cfg: "LlmConfig") -> bool:
     raw = (os.environ.get("LLM_DISABLE_THINKING") or "").strip().lower()
     if raw:
         return raw in ("1", "true", "yes", "on")
-    return cfg.provider == "litellm"
+    return cfg.provider in {"litellm", "custom", "ollama"}
 
 
 @dataclass(frozen=True)
@@ -300,21 +300,39 @@ def complete_messages(
 
     from core import llm_limiter
 
-    _count("calls")
-    try:
-        with llm_limiter.slot():
-            response = http.post(url, json=payload, headers=headers, timeout=_timeout(cfg))
-            text = _read_response(response, cfg.style)
-    except llm_limiter.SlotTimeout as exc:
-        raise _failed(LlmCallError(str(exc), kind="slot_wait")) from exc
-    except requests.Timeout as exc:
-        raise _failed(LlmCallError(f"LLM timeout: {exc}", kind="timeout")) from exc
-    except requests.ConnectionError as exc:
-        raise _failed(LlmCallError(f"LLM connection error: {exc}", kind="connection")) from exc
-    except LlmCallError as exc:
-        raise _failed(exc)
-    _count("ok")
-    return text
+    # A truncated JSON answer cannot be repaired by the persistent queue: it
+    # would send the exact same request six times. Expand once here, then let
+    # the caller use its heuristic if the larger response is still truncated.
+    for attempt in range(2):
+        if cfg.style == "responses":
+            payload["max_output_tokens"] = max_tokens
+        else:
+            payload["max_tokens"] = max_tokens
+        _count("calls")
+        try:
+            with llm_limiter.slot():
+                response = http.post(url, json=payload, headers=headers, timeout=_timeout(cfg))
+                text = _read_response(response, cfg.style)
+        except llm_limiter.SlotTimeout as exc:
+            raise _failed(LlmCallError(str(exc), kind="slot_wait")) from exc
+        except requests.Timeout as exc:
+            raise _failed(LlmCallError(f"LLM timeout: {exc}", kind="timeout")) from exc
+        except requests.ConnectionError as exc:
+            raise _failed(LlmCallError(f"LLM connection error: {exc}", kind="connection")) from exc
+        except LlmCallError as exc:
+            if exc.kind == "length" and attempt == 0:
+                # Only worth retrying when the ceiling actually grows: at 4000
+                # doubling clamps to the same value and the retry would resend
+                # the identical request. Go straight to the caller's fallback.
+                expanded = min(4000, max_tokens * 2)
+                if expanded > max_tokens:
+                    _count("length_expanded_retry")
+                    max_tokens = expanded
+                    continue
+            raise _failed(exc)
+        _count("ok")
+        return text
+    raise AssertionError("unreachable")
 
 
 def _failed(exc: LlmCallError) -> LlmCallError:

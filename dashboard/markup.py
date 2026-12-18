@@ -8,7 +8,7 @@ from html import escape
 import math
 import os
 import re
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from core.labels import category_display
 
 from dashboard.theme import (
@@ -499,6 +499,16 @@ PAGE_SCRIPT = (
         "});"
     "})();"
 )
+
+
+def safe_external_url(value) -> str:
+    """Allow only absolute HTTP(S) links in untrusted CVE/media data."""
+    url = str(value or "").strip()
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return ""
+    return url if parsed.scheme.lower() in {"http", "https"} and parsed.netloc else ""
 
 
 def inline_script_hash() -> str:
@@ -1219,9 +1229,9 @@ def record_block(*, affected: list, references: list, cwes: list, vendor_notes: 
         groups = ""
         for label, refs in references:
             items = "".join(
-                f'<li><a class="link" href="{escape(r["url"])}" target="_blank" rel="noopener">'
-                f"{escape(_host_label(r['url']))}</a></li>"
-                for r in refs
+                f'<li><a class="link" href="{escape(safe_external_url(r["url"]))}" target="_blank" rel="noopener">'
+                f"{escape(_host_label(safe_external_url(r['url'])))}</a></li>"
+                for r in refs if safe_external_url(r.get("url"))
             )
             groups += (
                 f'<div class="ref-group"><h3>{escape(label)}</h3>'
@@ -1362,7 +1372,7 @@ def agents_html(
 <div class="page">
   <div class="top">
     {logo()}
-    <div class="live">SOC MONITORING · REAL-TIME AGENTS <span class="dot"></span><b>LIVE</b> &nbsp; {escape(now)} &nbsp; · &nbsp; AUTO-REFRESH ON <a href="/soc/logout">Logout</a></div>
+    <div class="live">SOC MONITORING · REAL-TIME AGENTS <span class="dot"></span><b>LIVE</b> &nbsp; {escape(now)} &nbsp; · &nbsp; AUTO-REFRESH ON <form method="post" action="/soc/logout" style="display:inline;margin:0"><button type="submit" class="btn btn-secondary btn-sm">Logout</button></form></div>
   </div>
   <div class="row row-4">{cards}</div>
   <div class="row row-60" style="margin-top:16px">

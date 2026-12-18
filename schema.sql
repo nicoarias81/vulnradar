@@ -104,6 +104,10 @@ CREATE TABLE IF NOT EXISTS media_mentions (
 ALTER TABLE media_mentions ADD COLUMN IF NOT EXISTS kind TEXT DEFAULT 'unknown';
 ALTER TABLE media_mentions ADD COLUMN IF NOT EXISTS story_key TEXT;
 ALTER TABLE media_mentions ADD COLUMN IF NOT EXISTS domain TEXT;
+-- Why the URL was attached to the CVE. The repair pass must not re-judge a
+-- summary/body attribution using only title+URL, which loses the original evidence.
+ALTER TABLE media_mentions ADD COLUMN IF NOT EXISTS attribution TEXT;
+ALTER TABLE media_mentions ADD COLUMN IF NOT EXISTS attribution_foreign_cves INTEGER DEFAULT 0;
 CREATE INDEX IF NOT EXISTS idx_mentions_recent ON media_mentions(cve_id, published) WHERE kind = 'press';
 
 -- Feed URLs already through the LLM rerank. Without this, every cycle re-sends
@@ -210,6 +214,46 @@ CREATE TABLE IF NOT EXISTS score_evaluations (
 
 CREATE INDEX IF NOT EXISTS idx_score_history_cve ON score_history(cve_id, captured_at);
 
+-- Dirty queue: sources mark only CVEs whose scoring inputs changed. A daily
+-- sweep in scoring_agent covers rolling time windows (EPSS, press, evidence).
+CREATE TABLE IF NOT EXISTS scoring_queue (
+    cve_id TEXT PRIMARY KEY REFERENCES cves(cve_id) ON DELETE CASCADE,
+    requested_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_scoring_queue_requested ON scoring_queue(requested_at);
+
+CREATE OR REPLACE FUNCTION mark_scoring_dirty() RETURNS trigger
+LANGUAGE plpgsql AS $scoring_dirty$
+DECLARE
+    target_cve TEXT;
+BEGIN
+    target_cve := CASE WHEN TG_OP = 'DELETE' THEN OLD.cve_id ELSE NEW.cve_id END;
+    INSERT INTO scoring_queue(cve_id, requested_at) VALUES (target_cve, CURRENT_TIMESTAMP)
+    ON CONFLICT(cve_id) DO UPDATE SET requested_at=CURRENT_TIMESTAMP;
+    RETURN NULL;
+END
+$scoring_dirty$;
+
+DROP TRIGGER IF EXISTS cves_mark_scoring ON cves;
+CREATE TRIGGER cves_mark_scoring AFTER INSERT OR UPDATE ON cves
+FOR EACH ROW EXECUTE FUNCTION mark_scoring_dirty();
+DROP TRIGGER IF EXISTS enrichments_mark_scoring ON enrichments;
+CREATE TRIGGER enrichments_mark_scoring AFTER INSERT OR UPDATE ON enrichments
+FOR EACH ROW EXECUTE FUNCTION mark_scoring_dirty();
+DROP TRIGGER IF EXISTS evidence_mark_scoring ON evidence;
+CREATE TRIGGER evidence_mark_scoring AFTER INSERT OR UPDATE OR DELETE ON evidence
+FOR EACH ROW EXECUTE FUNCTION mark_scoring_dirty();
+DROP TRIGGER IF EXISTS mentions_mark_scoring ON media_mentions;
+CREATE TRIGGER mentions_mark_scoring AFTER INSERT OR UPDATE OR DELETE ON media_mentions
+FOR EACH ROW EXECUTE FUNCTION mark_scoring_dirty();
+-- Explicit invalidation (input_hash=NULL, e.g. a manual category correction)
+-- re-enqueues even when no source changed. The scorer's own upsert always
+-- writes a non-null hash, so its normal writes never fire this trigger.
+DROP TRIGGER IF EXISTS scores_invalidation_mark_scoring ON scores;
+CREATE TRIGGER scores_invalidation_mark_scoring AFTER UPDATE ON scores
+FOR EACH ROW WHEN (NEW.input_hash IS NULL AND OLD.input_hash IS NOT NULL)
+EXECUTE FUNCTION mark_scoring_dirty();
+
 -- Log of sent alerts. UNIQUE(cve_id, channel, rule) is the anti-spam
 -- lock: the same alert is not sent twice. Inserted only AFTER a successful POST.
 CREATE TABLE IF NOT EXISTS alerts_sent (
@@ -315,3 +359,4 @@ CREATE INDEX IF NOT EXISTS idx_cves_fts
     ON cves USING gin (to_tsvector('english', coalesce(description, '')));
 CREATE INDEX IF NOT EXISTS idx_enrich_brand_trgm ON enrichments USING gin (brand_name gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS idx_cves_id_trgm ON cves USING gin (cve_id gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_cves_product_trgm ON cves USING gin (product gin_trgm_ops);

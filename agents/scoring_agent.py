@@ -3,9 +3,10 @@ Scoring Agent — computes Hype and Reality for enriched CVEs
 """
 import sys
 import json
+import hashlib
 from contextlib import contextmanager
 from functools import wraps
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -141,19 +142,26 @@ def score_all(conn) -> int:
     A formula version bump invalidates previous fingerprints on the next pass.
     Returns the number of recalculated CVEs.
     """
+    _prepare_scoring_queue(conn)
     last = ""
     count = 0
     while True:
-        rows = conn.execute(
-            SELECT_ENRICHED + " AND c.cve_id > ? ORDER BY c.cve_id LIMIT ?",
-            (last, SCORE_BATCH_SIZE),
-        ).fetchall()
-        if not rows:
+        queued = conn.execute("""
+            SELECT cve_id FROM scoring_queue WHERE cve_id > ? ORDER BY cve_id LIMIT ?
+        """, (last, SCORE_BATCH_SIZE)).fetchall()
+        if not queued:
             break
+        ids = [r["cve_id"] for r in queued]
+        # Delete in the scoring transaction. A concurrent source trigger waits
+        # and re-inserts after commit, so an input change cannot be lost.
+        conn.execute("DELETE FROM scoring_queue WHERE cve_id = ANY(?)", (ids,))
+        rows = conn.execute(
+            SELECT_ENRICHED + " AND c.cve_id = ANY(?) ORDER BY c.cve_id", (ids,)
+        ).fetchall()
         _score_rows(conn, rows)
         conn.commit()
         count += len(rows)
-        last = rows[-1]["cve_id"]
+        last = ids[-1]
     conn.commit()
     return count
 
@@ -191,8 +199,42 @@ def _score_rows(conn, rows) -> None:
     _flush_history(conn, history)
 
 
+def _set_scoring_state(conn, key, value):
+    conn.execute("""
+        INSERT INTO sync_state(key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP
+    """, (key, value))
+
+
+def _prepare_scoring_queue(conn):
+    """Initialize formula changes and refresh rolling windows once per day."""
+    states = {r["key"]: r["value"] for r in conn.execute(
+        "SELECT key, value FROM sync_state WHERE key IN ('scoring.query_hash', 'scoring.daily_sweep')")}
+    query_hash = hashlib.sha256(SELECT_ENRICHED.encode()).hexdigest()
+    now = datetime.now(timezone.utc)
+    daily = states.get("scoring.daily_sweep")
+    daily_due = True
+    if daily:
+        try:
+            daily_due = now - datetime.fromisoformat(daily) >= timedelta(hours=24)
+        except ValueError:
+            pass
+    if states.get("scoring.query_hash") != query_hash or daily_due:
+        conn.execute("""
+            INSERT INTO scoring_queue(cve_id)
+            SELECT cve_id FROM cves WHERE record_state='PUBLISHED'
+            ON CONFLICT(cve_id) DO NOTHING
+        """)
+        # Move the marker only when the sweep was actually enqueued: resetting
+        # it every cycle would keep pushing the 24h window forward and the
+        # daily sweep would never run again.
+        _set_scoring_state(conn, "scoring.daily_sweep", now.isoformat())
+    _set_scoring_state(conn, "scoring.query_hash", query_hash)
+    conn.commit()
+
+
 @serialized
-def score_cves(conn, cve_ids) -> int:
+def score_cves(conn, cve_ids: list) -> int:
     """Recomputes only the given CVEs: 398k rows per run is not viable."""
     ids = sorted({i for i in (cve_ids or []) if i})
     if not ids:
