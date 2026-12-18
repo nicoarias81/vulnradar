@@ -34,7 +34,11 @@ class _Session:
         self.calls.append(json)
         if self.exc:
             raise self.exc
-        return self.response
+        # A list serves one response per attempt, clamped to the last item.
+        response = self.response
+        if isinstance(response, list):
+            response = response[min(len(self.calls) - 1, len(response) - 1)]
+        return response
 
 
 def _cfg(provider="litellm"):
@@ -76,7 +80,28 @@ def test_reasoning_that_eats_max_tokens_is_a_length_error():
         llm.complete("hi", config=_cfg(), session=_Session(response))
     assert err.value.kind == "length"
     assert "reasoning_tokens=800" in str(err.value)
+    # 1200 tokens have room to grow (-> 2400): one expanded retry, still
+    # truncated, then fallback to the caller.
+    assert llm.stats_snapshot() == {"calls": 2, "length_expanded_retry": 1, "fail.length": 1}
+
+
+def test_length_error_at_the_ceiling_fails_without_retry(monkeypatch):
+    # Production ceiling is 4000: doubling clamps to the same value, so the
+    # retry would resend the identical request. Fail straight to fallback.
+    monkeypatch.setenv("LLM_MAX_TOKENS", "4000")
+    response = _Resp({"choices": [{"message": {"content": ""}, "finish_reason": "length"}]})
+    with pytest.raises(llm.LlmCallError) as err:
+        llm.complete("hi", config=_cfg(), session=_Session(response))
+    assert err.value.kind == "length"
     assert llm.stats_snapshot() == {"calls": 1, "fail.length": 1}
+
+
+def test_length_error_retry_succeeds_on_the_second_attempt():
+    truncated = _Resp({"choices": [{"message": {"content": ""}, "finish_reason": "length"}]})
+    session = _Session([truncated, _ok("[]")])
+    text = llm.complete("hi", config=_cfg(), session=session)
+    assert text == "[]"
+    assert llm.stats_snapshot() == {"calls": 2, "length_expanded_retry": 1, "ok": 1}
 
 
 def test_cut_json_is_a_length_error_not_a_parse_error():

@@ -208,13 +208,22 @@ def _brand_grounded_in_segment(cve, name, blob, *, vendor=None, product=None) ->
     return False
 
 
+def entry_attribution(cve_id, entry):
+    """Return (field containing the id, whether other CVE ids share that field)."""
+    cve_id = (cve_id or "").strip().upper()
+    for field in ("title", "url", "summary", "story_text"):
+        text = str(entry.get(field) or "")
+        if contains_cve(text, cve_id):
+            return field, bool(cves_in_text(text) - {cve_id})
+    ids = {str(c).upper() for c in (entry.get("cve_ids") or []) if CVE_PATTERN.fullmatch(str(c))}
+    if cve_id in ids:
+        return "metadata", bool(ids - {cve_id})
+    return None, False
+
+
 def entry_refers_to_cve(cve_id, entry) -> bool:
     """Search/RSS hit is about this CVE only if the id appears in the entry."""
-    text = " ".join(str(entry.get(k) or "") for k in ("title", "summary", "url", "story_text"))
-    if contains_cve(text, cve_id):
-        return True
-    ids = {str(c).upper() for c in (entry.get("cve_ids") or []) if CVE_PATTERN.fullmatch(str(c))}
-    return (cve_id or "").strip().upper() in ids
+    return entry_attribution(cve_id, entry)[0] is not None
 
 
 def _tone_headlines(title) -> list:
@@ -437,6 +446,9 @@ def collect_mentions(entries) -> list:
                 # With no usable link, the dedupe key is the CVE itself.
                 "url": url or f"urn:cve:{cve_id}",
                 "title": entry.get("title"),
+                "summary": entry.get("summary"),
+                "story_text": entry.get("story_text"),
+                "cve_ids": entry.get("cve_ids"),
                 "source": entry.get("source"),
                 "published": entry.get("published"),
             })
@@ -619,16 +631,24 @@ def upsert_media_mentions(conn, mentions) -> dict:
         if not cve_id or not url:
             continue
         ensure_cve_stub(conn, cve_id)
+        attribution, foreign_cves = entry_attribution(cve_id, mention)
         cursor = conn.execute("""
-            INSERT INTO media_mentions (cve_id, url, title, source, published, kind, story_key, domain)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO media_mentions
+                (cve_id, url, title, source, published, kind, story_key, domain,
+                 attribution, attribution_foreign_cves)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(cve_id, url) DO NOTHING
         """, (cve_id, url, mention.get("title"), mention.get("source"),
               mention.get("published"), mention.get('kind') or 'press',
               hashlib.sha256(re.sub(r'\W+', ' ', (mention.get('title') or url).lower()).strip().encode()).hexdigest(),
-              urlsplit(url).netloc.lower()))
+              urlsplit(url).netloc.lower(), attribution, int(foreign_cves)))
         if cursor.rowcount:  # 0 = URL already seen: not counted again
             nuevas[cve_id] = nuevas.get(cve_id, 0) + 1
+        elif attribution:
+            conn.execute("""
+                UPDATE media_mentions SET attribution=?, attribution_foreign_cves=?
+                WHERE cve_id=? AND url=? AND attribution IS NULL
+            """, (attribution, int(foreign_cves), cve_id, url))
 
     for cve_id, delta in nuevas.items():
         conn.execute("""
@@ -1602,6 +1622,9 @@ def _mention_text(mention) -> str:
 
 def mention_is_anchor(cve_id, mention, *, vendor=None, product=None) -> bool:
     """A mention that itself talks about this CVE or its product."""
+    if (mention.get("attribution") in {"summary", "story_text", "metadata"}
+            and not mention.get("attribution_foreign_cves")):
+        return True
     text = _mention_text(mention)
     if contains_cve(text, cve_id):
         return True
@@ -1621,7 +1644,9 @@ def repair_ungrounded_mentions_and_brands(conn) -> dict:
     rows = conn.execute(
         """
         SELECT m.id AS id, m.cve_id AS cve_id, m.title AS title, m.url AS url,
-               m.source AS source, c.vendor AS vendor, c.product AS product
+               m.source AS source, m.attribution AS attribution,
+               m.attribution_foreign_cves AS attribution_foreign_cves,
+               c.vendor AS vendor, c.product AS product
         FROM media_mentions m
         LEFT JOIN cves c ON c.cve_id = m.cve_id
         """
@@ -1631,6 +1656,7 @@ def repair_ungrounded_mentions_and_brands(conn) -> dict:
         grouped.setdefault(row["cve_id"], []).append(row)
 
     drop_ids = []
+    dropped_sample = []
     confirmed_brands: dict = {}
     for cve_id, mentions in grouped.items():
         vendor = mentions[0]["vendor"] if mentions else None
@@ -1668,6 +1694,9 @@ def repair_ungrounded_mentions_and_brands(conn) -> dict:
             ):
                 continue
             drop_ids.append(mention["id"])
+            if len(dropped_sample) < 20:
+                dropped_sample.append({"cve_id": cve_id, "url": mention["url"],
+                                       "source": mention.get("source")})
 
     dropped = 0
     for i in range(0, len(drop_ids), 500):
@@ -1741,6 +1770,7 @@ def repair_ungrounded_mentions_and_brands(conn) -> dict:
 
     return {
         "mentions_dropped": dropped,
+        "dropped_sample": dropped_sample,
         "brands_cleared": cleared,
         "cves_scanned": len(grouped),
     }

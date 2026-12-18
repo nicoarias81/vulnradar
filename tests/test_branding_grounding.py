@@ -177,6 +177,28 @@ def test_repair_drops_foreign_and_unrelated_mentions_and_clears_bad_brands(tmp_p
     conn.close()
 
 
+def test_repair_preserves_single_cve_summary_attribution_but_drops_multi_topic(tmp_path):
+    init_db(tmp_path)
+    conn = get_db(tmp_path)
+    try:
+        ensure_cve_stub(conn, AXIS)
+        conn.execute("UPDATE cves SET vendor=?, product=? WHERE cve_id=?",
+                     ("Acme", "SecretServer", AXIS))
+        upsert_media_mentions(conn, [
+            {"cve_id": AXIS, "url": "https://example.com/single", "title": "Weekly roundup",
+             "summary": f"Exploitation details for {AXIS}", "source": "Example"},
+            {"cve_id": AXIS, "url": "https://example.com/multi", "title": "Weekly roundup",
+             "summary": f"Stories about {AXIS} and {LOG4J}", "source": "Example"},
+        ])
+        stats = repair_ungrounded_mentions_and_brands(conn)
+        urls = {r["url"] for r in conn.execute("SELECT url FROM media_mentions")}
+        assert urls == {"https://example.com/single"}
+        assert stats["mentions_dropped"] == 1
+        assert stats["dropped_sample"][0]["url"] == "https://example.com/multi"
+    finally:
+        conn.close()
+
+
 def test_apply_mention_brands_ignores_ungrounded_roundup_names(tmp_path):
     init_db(tmp_path)
     conn = get_db(tmp_path)

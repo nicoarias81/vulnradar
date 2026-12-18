@@ -299,6 +299,16 @@ def redhat_assessment(payload) -> dict:
     }
 
 
+REDHAT_FINAL_CVSS_STATUSES = {'verified', 'final', 'released'}
+REDHAT_SEVERITIES = {'critical': 'CRITICAL', 'important': 'HIGH',
+                     'moderate': 'MEDIUM', 'low': 'LOW'}
+
+
+def redhat_cvss_is_final(assessment) -> bool:
+    status = str((assessment.get('cvss') or {}).get('status') or '').lower()
+    return status in REDHAT_FINAL_CVSS_STATUSES
+
+
 def cvss_severity_from_score(score) -> str:
     """Qualitative rating from a numeric score (CVSS v3 qualitative bands)."""
     if score >= 9.0:
@@ -374,16 +384,17 @@ def sync_redhat(conn, *, limit=60, days=45, recheck_days=7, session=None,
                 payload = respuesta.json()
         found = isinstance(payload, dict) and str(payload.get('name') or '').upper() == cve
         assessment = redhat_assessment(payload) if found else {}
-        if found and assessment['cvss']['score'] is not None:
+        if found and assessment['cvss']['score'] is not None and redhat_cvss_is_final(assessment):
+            score = assessment['cvss']['score']
+            severity = REDHAT_SEVERITIES.get(str(assessment.get('severity') or '').lower(),
+                                             cvss_severity_from_score(score))
             cur = conn.execute(
                 """
                 UPDATE cves
                 SET cvss_score = ?, cvss_severity = ?, cvss_vector = ?, cvss_source = ?
                 WHERE cve_id = ? AND cvss_score IS NULL
                 """,
-                (assessment['cvss']['score'],
-                 cvss_severity_from_score(assessment['cvss']['score']),
-                 assessment['cvss']['vector'], REDHAT_SOURCE, cve))
+                (score, severity, assessment['cvss']['vector'], REDHAT_SOURCE, cve))
             result['cvss_rellenados'] += cur.rowcount if cur.rowcount is not None else 0
         observe(conn, cve, REDHAT_SOURCE, REDHAT_KIND, 'cve',
                 url=f'https://access.redhat.com/security/cve/{cve}',

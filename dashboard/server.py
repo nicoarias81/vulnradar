@@ -143,6 +143,12 @@ class _LoginLimiter:
             failures = self._failures.get(key)
             return bool(failures) and len(self._recent(now, failures)) >= self.limit
 
+    def allow(self, key: str) -> bool:
+        if self.blocked(key):
+            return False
+        self.record_failure(key)
+        return True
+
     def record_failure(self, key: str) -> None:
         now = self._clock()
         with self._lock:
@@ -156,6 +162,10 @@ class _LoginLimiter:
 
 
 _LOGIN_LIMITER = _LoginLimiter()
+_PRODUCT_LIMITER = _LoginLimiter(limit=60, window=60.0)
+_PRODUCT_CACHE: dict[str, tuple[float, bytes]] = {}
+_PRODUCT_CACHE_LOCK = threading.Lock()
+_PRODUCT_CACHE_TTL = 60.0
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -181,11 +191,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/products":
             self._products(qp)
             return
-        if path == "/soc/logout":
-            auth.revoke(self.headers.get("Cookie"))
-            self._redirect("/soc", extra_headers=[("Set-Cookie", auth.clear_cookie_header())])
-            return
-
         try:
             if path in ("/", "/dashboard"):
                 target = _search_target(qp.get("q"))
@@ -210,7 +215,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
-        if path not in SOC_PATHS:
+        if path != "/soc/logout" and path not in SOC_PATHS:
             self._send(405, b"Method not allowed", "text/plain; charset=utf-8")
             return
         try:
@@ -224,6 +229,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send(413, b"Request body too large or unsupported", "text/plain; charset=utf-8")
             return
         raw = self.rfile.read(length) if length else b""
+        if path == "/soc/logout":
+            auth.revoke(self.headers.get("Cookie"))
+            self._redirect("/soc", extra_headers=[("Set-Cookie", auth.clear_cookie_header())])
+            return
         fields = parse_qs(raw.decode("utf-8", "replace"))
         user = (fields.get("user") or [""])[-1]
         password = (fields.get("password") or [""])[-1]
@@ -294,17 +303,41 @@ class DashboardHandler(BaseHTTPRequestHandler):
         """
         text = (qp.get("q") or "").strip()
         if len(text) < 2:
-            self._send(200, b"[]", "application/json")
+            self._send(200, b"[]", "application/json", cache_control="public, max-age=60")
             return
-        conn = get_db()
+        if len(text) > 80:
+            self._send(400, b"Query too long", "text/plain; charset=utf-8")
+            return
+        if not _PRODUCT_LIMITER.allow(self._client_ip()):
+            self._send(429, b"Too many product searches", "text/plain; charset=utf-8")
+            return
+        key = text.casefold()
+        now = time.monotonic()
+        with _PRODUCT_CACHE_LOCK:
+            hit = _PRODUCT_CACHE.get(key)
+        if hit and now - hit[0] < _PRODUCT_CACHE_TTL:
+            self._send(200, hit[1], "application/json", cache_control="public, max-age=60")
+            return
+        conn = None
         try:
+            conn = get_db()
+            conn.execute("SET statement_timeout = '3s'")
             rows = search_products(conn, text, limit=20)
+            payload = json.dumps(
+                [{"p": row["product"], "n": row["n"]} for row in rows]
+            ).encode("utf-8")
+        except Exception as exc:
+            sys.stderr.write(f"product search error: {type(exc).__name__}\n")
+            self._send(503, b"Product search unavailable", "text/plain; charset=utf-8")
+            return
         finally:
-            conn.close()
-        payload = json.dumps(
-            [{"p": row["product"], "n": row["n"]} for row in rows]
-        ).encode("utf-8")
-        self._send(200, payload, "application/json")
+            if conn is not None:
+                conn.close()
+        with _PRODUCT_CACHE_LOCK:
+            if len(_PRODUCT_CACHE) >= 256:
+                _PRODUCT_CACHE.clear()
+            _PRODUCT_CACHE[key] = (time.monotonic(), payload)
+        self._send(200, payload, "application/json", cache_control="public, max-age=60")
 
     def _soc(self, qp: dict) -> str:
         if auth.authorized(self.headers.get("Cookie")):
@@ -313,11 +346,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return login_html(error="SOC panel not configured: set SOC_PASSWORD.")
         return login_html()
 
-    def _send(self, code: int, body: bytes, content_type: str) -> None:
+    def _send(self, code: int, body: bytes, content_type: str,
+              cache_control: str = "no-store") -> None:
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         for name, value in _SECURITY_HEADERS:
             self.send_header(name, value)
         if content_type.startswith("text/html"):

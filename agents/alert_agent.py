@@ -556,11 +556,16 @@ def main(argv=None) -> int:
 # --------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------
+def _slack_text(value: str) -> str:
+    """Escape dynamic mrkdwn so CVE text cannot create links or channel pings."""
+    return (value or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def _details_text(alert: Alert) -> str:
     lines = [f"*Hype* {alert.hype:.1f} · *Reality* {alert.reality:.1f} · "
              f"*{category_display(alert.category)}*"]
     if alert.description:
-        lines.append(alert.description.strip()[:400])
+        lines.append(_slack_text(alert.description.strip()[:400]))
     senales = []
     if alert.in_kev:
         senales.append("KEV")
